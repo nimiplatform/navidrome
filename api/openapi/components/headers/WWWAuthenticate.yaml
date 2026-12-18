@@ -1,3 +1,0 @@
-description: 'RFC 6750 Bearer challenge, for example `Bearer error="insufficient_scope", scope="read"`.'
-schema:
-  type: string
