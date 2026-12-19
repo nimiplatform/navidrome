@@ -26,14 +26,14 @@ ai_slots:
 storage_policy:
   kind: app-owned-os-storage
   os_storage_disclosure:
-    - path_pattern: Electron userData within the Nimi host profile (navidrome-data/navidrome.db)
-      purpose: Local SQLite music catalog database, scanned artists, albums, tracks, playlists, ratings, play counts, and local server accounts
+    - path_pattern: Electron userData in the local OS user / Nimi host installation profile (navidrome-data/navidrome.db)
+      purpose: Machine-local SQLite music catalog database, scanned artists, albums, tracks, playlists, ratings, play counts, and local Navidrome server accounts (not isolated per Nimi account)
       expected_size_band: A few MB to hundreds of MB depending on music library size
-    - path_pattern: Electron userData within the Nimi host profile (navidrome-data/cache/)
-      purpose: Local artwork thumbnails and audio transcoding stream cache
+    - path_pattern: Electron userData in the local OS user / Nimi host installation profile (navidrome-data/cache/)
+      purpose: Machine-local artwork thumbnails and audio transcoding stream cache (not isolated per Nimi account)
       expected_size_band: Tens of MB to a few GB depending on cache size and library artwork
-    - path_pattern: User-selected local music folder (default Electron userData music/)
-      purpose: Local audio files (.mp3, .flac, .ogg, .m4a, .opus, .wav) scanned read-only by Navidrome
+    - path_pattern: User-selected local music folder (default Electron userData music/ in the local OS user / Nimi host installation profile)
+      purpose: Local audio files (.mp3, .flac, .ogg, .m4a, .opus, .wav) scanned read-only by Navidrome on this PC
       expected_size_band: Depends on user music collection size
 local_development:
   electron:

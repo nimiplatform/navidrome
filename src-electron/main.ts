@@ -289,6 +289,8 @@ app.on('before-quit', () => {
   libraryCompanion = undefined;
 });
 
+// Resets only the renderer's Nimi AI / Integration session (unregistering library.v1);
+// machine-local app-owned-os-storage userData and the embedded Go server remain on this PC.
 function resetAccountScopedRenderer(): void {
   const windows = BrowserWindow.getAllWindows();
   if (quitting || windows.length === 0) {
