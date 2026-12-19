@@ -4,50 +4,54 @@ profile: standalone
 app_id: io.github.nimiplatform.navidrome
 public_slug: navidrome
 carriers:
-  - managed-web
-  - web
-routing_mode: spa
+  - native
 surface_tone: auto
 access_mode: guest-preview
 locales:
   en:
     display_name: Navidrome
-    summary: Local-first hi-fi music studio with Albums, Artists, Songs, Smart & M3U8 Playlists, Play Queue, local lossless Web Audio playback, 5-Band EQ, live FFT spectrum, synced LRC lyrics, and an on-demand AI Music Curator.
+    summary: Local-first music server and OpenSubsonic streamer with an embedded Go, SQLite, and TagLib engine, real local music folder scanning, Feishin/Subsonic client compatibility, and an on-demand Nimi AI Music Curator.
   zh:
-    display_name: Navidrome 高保真音乐工作室
-    summary: 本地优先的高保真音乐工作室，支持专辑、艺术家、歌曲库、智能与 M3U8 歌单、播放队列、Web Audio 本地无损播放、5 段参数均衡器、实时频谱可视化、LRC 同步歌词及按需 AI 音乐策展助手。
+    display_name: Navidrome 音乐服务器
+    summary: 本地优先的音乐服务器与 OpenSubsonic 流媒体应用，内置原版 Go、SQLite 与 TagLib 音频扫描引擎，兼容 Feishin 等 OpenSubsonic 客户端，并按需提供 Nimi AI 音乐策展助手。
 app_access:
   - runtime.consume
   - integration.provide
 ai_slots:
-  - slot_id: dj_curator
+  - slot_id: music_curator
     capability_contract: text.generate
-    label: AI Music Curator & Smart Playlist Sommelier
-    description: Curates mood- and activity-grounded playlists from your local music library with recommended EQ presets, and writes rich musicologist album liner notes and listening taste profiles.
+    label: AI Music Curator
+    description: Curates mood-grounded playlists from your scanned Navidrome library and writes album liner notes, with one-click playlist creation in Navidrome.
     required: true
-remote_access:
-  mode: direct
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (navidrome-data/navidrome.db)
+      purpose: Local SQLite music catalog database, scanned artists, albums, tracks, playlists, ratings, play counts, and local server accounts
+      expected_size_band: A few MB to hundreds of MB depending on music library size
+    - path_pattern: Electron userData within the Nimi host profile (navidrome-data/cache/)
+      purpose: Local artwork thumbnails and audio transcoding stream cache
+      expected_size_band: Tens of MB to a few GB depending on cache size and library artwork
+    - path_pattern: User-selected local music folder (default Electron userData music/)
+      purpose: Local audio files (.mp3, .flac, .ogg, .m4a, .opus, .wav) scanned read-only by Navidrome
+      expected_size_band: Depends on user music collection size
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4481
-  web:
-    command: pnpm run dev:web-renderer
-    local_port: 4481
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/navidrome-nimi-shell-win32-x64
+      runtime_entry: payload/navidrome-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/navidrome-nimi-shell-darwin-arm64
+      runtime_entry: payload/navidrome-nimi-shell.app/Contents/MacOS/navidrome-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []
@@ -58,10 +62,10 @@ safety_profile:
     subject_notice: not-applicable
     outputs:
       - modality: text
-        exposure: exportable
+        exposure: in-app-only
         publication_control: not-applicable
         in_product_notice: present
-        export_visible_marking: absent
+        export_visible_marking: not-applicable
         machine_readable_marking: absent
   data_practices:
     publisher_direct_external_network: false
@@ -72,7 +76,7 @@ safety_profile:
     sensitive_data_categories: []
   high_impact_decision_uses: []
 metadata:
-  icon: assets/icon.png
+  icon: ui/public/android-chrome-512x512.png
   author: Deluan Quintão and Navidrome contributors; Nimi adaptation contributors
   homepage_url: https://github.com/nimiplatform/navidrome
   support_url: https://github.com/nimiplatform/navidrome/issues

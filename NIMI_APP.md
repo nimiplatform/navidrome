@@ -1,30 +1,30 @@
 # Navidrome
 
-A local-first, high-fidelity music streaming studio—browse albums, artists, songs, smart playlists, synced lyrics, and a real Web Audio 5-band parametric equalizer with live frequency spectrum directly on your device with zero login wall.
+A local-first music server and OpenSubsonic streamer powered by the real embedded Go, SQLite, and TagLib Navidrome engine—scan your local audio folders, browse albums, artists, songs, and playlists, connect desktop or mobile OpenSubsonic clients such as Feishin, and optionally curate playlists with Nimi AI.
 
 ## What you can do today
 
-- **Browse & Play Immediately**: Open directly into a curated 4-album, 12-track starter studio library with procedural vinyl sleeve artwork, hi-res codec badges (`FLAC 24-bit/96kHz`, `ALAC 24-bit/48kHz`, `FLAC 16-bit/44.1kHz`, `MP3 320`), and built-in Web Audio polyphonic synthesis playback—press Play on any track or album immediately offline.
-- **Drop Local Audio Files for Lossless Playback**: Drag and drop or import local `.flac`, `.mp3`, `.wav`, `.ogg`, or `.m4a` files right into your browser for genuine local Web Audio playback routed through the studio equalizer and live spectrum analyzer.
-- **Organize Your Music Library**: Explore **Albums**, **Artists**, **Songs** (instant search, sorting, favorite heart toggle, 5-star ratings, play counts), **Play Queue**, and **Playlists & Smart Playlists** (*Recently Played*, *Top Rated*, *Late Night Focus*, plus custom playlist creation, track curation, and **M3U8 export/import**).
-- **Studio 5-Band Parametric Equalizer & Live Spectrum Visualizer**: Sculpt sound across `60Hz`, `230Hz`, `910Hz`, `3.6kHz`, and `14kHz` with instant presets (**Flat**, **Bass Boost**, **Vocal**, **Studio**, **Late Night**), watch the live HTML5 canvas FFT frequency spectrum, read **synchronized LRC lyrics**, and inspect your persisted **Play History (Scrobbles)**.
+- **Run Your Own Embedded Music Server Locally**: Launch directly into the upstream Navidrome web interface backed by an embedded Go + SQLite + TagLib server bound strictly to `127.0.0.1` inside your Nimi profile.
+- **Scan & Stream Real Local Audio Libraries**: Point Navidrome at any local music folder (or drop `.mp3`, `.flac`, `.ogg`, `.m4a`, `.opus`, or `.wav` files into the default profile `music/` directory), trigger a TagLib metadata scan, and play albums, artists, songs, favorites, ratings, and playlists directly in the built-in player.
+- **Connect Feishin & OpenSubsonic Clients**: Open **OpenSubsonic & Music Folder** from the user menu to inspect or copy your local OpenSubsonic endpoint (`http://127.0.0.1:4533` by default, or the assigned loopback port), open or switch your music folder, and connect OpenSubsonic clients like **Feishin** using your local Navidrome credentials.
 - **Use Nimi AI on demand**:
-  - **AI Music Curator & Smart Playlist Sommelier**: Open the on-demand AI Curator drawer to describe any mood or activity (such as a rainy midnight coding session under 100 BPM) and generate a library-grounded playlist with curator notes and a recommended EQ preset—ready to save and queue in one click—or generate musicologist **Album Liner Notes & Listening Taste Profiles** grounded in your play counts, favorites, and genres.
-- **Provide Cross-App Music Access (`io.github.nimiplatform.navidrome.music.v1`)**: When enabled in Nimi Home Integrations, other local Nimi apps can list your playlists (`music.list_playlists`) and inspect the currently loaded or playing track (`music.get_now_playing`).
+  - **AI Music Curator**: Open **AI Music Curator** from the top bar or user menu to describe a mood, genre, or listening activity. Nimi AI reads your real scanned Navidrome catalog via the `music_curator` slot (`text.generate`), proposes a tracklist grounded strictly in your actual tracks (or writes album liner notes and a listening taste profile), and lets you save the playlist directly into Navidrome's SQLite database in one click.
+- **Provide Cross-App Library Integration (`io.github.nimiplatform.navidrome.library.v1`)**: When enabled in Nimi Home Integrations, other local Nimi apps can inspect your local OpenSubsonic server info (`library.server_info`), search your scanned artists, albums, and tracks (`library.search`), list playlists (`library.list_playlists`), and create playlists (`library.create_playlist`) directly against the embedded Navidrome OpenSubsonic API.
 
 ## Setup and sign-in
 
-- No sign-in, external music server, or Nimi PC connection is required to browse your library, play starter or local audio files, adjust the 5-band equalizer, view synchronized LRC lyrics, or manage playlists and M3U8 files.
-- Connecting to Nimi PC is requested only on demand when you invoke the **AI Music Curator & Smart Playlist Sommelier** (`dj_curator` text slot). Model selection is managed inside the AI Curator drawer or Nimi Center, and cross-app integration access is controlled in Nimi Home Integrations.
+- On first launch, create your local Navidrome administrator username and password inside the embedded server. Those same local credentials authenticate both the Navidrome interface and external loopback OpenSubsonic clients such as Feishin.
+- No external cloud account, telemetry service, or Nimi PC connection is required to scan your local music folder, browse, play music, or stream over OpenSubsonic.
+- Connecting to Nimi PC is requested only on demand when you invoke the **AI Music Curator** (`music_curator` text slot). Model selection is managed inside the AI Music Curator dialog or Nimi Center, and cross-app integration permissions are controlled in Nimi Home Integrations.
 
 ## Data and storage
 
-- Your library metadata, favorites, star ratings, play counts, scrobble play history, custom playlists, play queue, and equalizer preferences are stored locally in browser `localStorage`.
-- Dropped local audio files stay entirely inside your browser session via local `Blob` URLs and are never uploaded to external servers. Because browser object URLs are session-scoped, re-drop local audio files after a full page reload to resume file-backed audio playback.
-- When you invoke the AI Music Curator, only the mood prompt and compact track metadata (titles, artists, genres, BPM, moods, ratings, and play counts—never audio waveforms) are sent to your selected Nimi Runtime model.
+- Your SQLite catalog database (`navidrome-data/navidrome.db`), artwork/transcoding cache (`navidrome-data/cache/`), and default local music directory (`music/`) live inside your account-scoped Nimi host Electron `userData` profile.
+- Navidrome scans your configured local music folder read-only and never modifies or uploads your audio files. External integrations, analytics/insights collection, and Gravatar lookups are disabled by default.
+- When you invoke the **AI Music Curator**, only your prompt and compact catalog metadata (track titles, artists, albums, genres, years, durations, play counts, and star/favorite flags—never raw audio bytes) are sent to your selected Nimi Runtime model.
 
 ## Limits and help
 
-- This local-first adaptation focuses on browser-native Web Audio playback, library curation, smart playlists, M3U8 portability, synchronized LRC lyrics, and studio EQ; Go server hosting, Subsonic/OpenSubsonic REST daemons, FFmpeg transcoding pipelines, and multi-user authentication are not bundled.
-- AI-curated playlist notes and musicologist liner notes are generated on demand from your catalog metadata; review proposed playlists before saving.
+- The embedded Navidrome server binds to loopback (`127.0.0.1`) for local desktop use and loopback OpenSubsonic clients such as Feishin; public internet hosting, reverse-proxy SSO, and remote external metadata agents are disabled in this local-first desktop package.
+- AI-curated playlists and liner notes are generated on demand from your scanned catalog metadata; review proposed tracks before saving a playlist to Navidrome.
 - Adapted from the GPL-3.0-licensed [Navidrome](https://github.com/navidrome/navidrome) project by Deluan Quintão and contributors. Report Nimi adaptation issues at [nimiplatform/navidrome](https://github.com/nimiplatform/navidrome/issues).

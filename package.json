@@ -1,55 +1,54 @@
 {
   "name": "navidrome",
   "version": "0.60.0",
-  "license": "GPL-3.0",
   "private": true,
   "type": "module",
-  "description": "Local-first high-fidelity music streaming studio adapted from Navidrome, featuring Albums, Artists, Songs, Smart & Custom Playlists with M3U8 export/import, Play Queue, a Web Audio API engine with local lossless file playback, 5-Band Parametric Equalizer, live Frequency Spectrum Visualizer, synced LRC lyrics, scrobble play history, an on-demand Nimi AI Music Curator, and cross-app music integration.",
+  "description": "Local-first music server and OpenSubsonic streamer with embedded Go + SQLite + TagLib Navidrome backend, upstream React Web UI, Feishin/OpenSubsonic compatibility, and on-demand Nimi AI Music Curator",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nimiplatform/navidrome.git"
+  },
   "author": "Deluan Quintão and Navidrome contributors; Nimi adaptation contributors",
-  "homepage": "https://github.com/nimiplatform/navidrome",
+  "license": "GPL-3.0",
+  "bugs": {
+    "url": "https://github.com/nimiplatform/navidrome/issues"
+  },
   "packageManager": "pnpm@10.34.9",
   "engines": {
-    "node": ">=24.24.0 <25.0.0",
-    "pnpm": ">=10.34.9"
+    "node": ">=24.24.0 <25.0.0"
   },
+  "main": "dist-electron/main.js",
   "scripts": {
     "dev": "nimi-app dev --shell electron",
     "dev:shell": "nimi-app dev",
-    "dev:renderer": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4481 --strictPort",
-    "dev:web-renderer": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4481 --strictPort",
-    "dev:web": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4481 --strictPort",
-    "build": "vite build",
-    "build:web": "vite build --mode web --outDir dist-web",
-    "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:app": "vitest run",
-    "sync": "nimi-app sync",
+    "dev:electron": "nimi-app dev --shell electron",
+    "dev:renderer": "node scripts/dev-renderer.mjs",
+    "build": "node scripts/build-renderer.mjs",
+    "build:backend": "node scripts/build-go-backend.mjs",
+    "build:electron": "tsc -p tsconfig.electron.json && node scripts/bundle-electron-preload.mjs && node scripts/build-go-backend.mjs",
+    "build:electron:production": "node scripts/clean-electron-production.mjs && corepack pnpm run build && corepack pnpm run build:electron && node scripts/package-electron-production.mjs",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test:app": "vitest run --config vitest.config.ts",
     "check": "nimi-app check",
-    "pack": "nimi-app pack"
+    "sync": "nimi-app sync",
+    "pack": "nimi-app pack",
+    "postinstall": "install-electron --no"
   },
   "dependencies": {
     "@nimiplatform/app-shell": "^0.26.0",
-    "@nimiplatform/sdk": "^0.26.0",
-    "lucide-react": "^1.89.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "@nimiplatform/kit": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0"
   },
   "devDependencies": {
+    "@electron/packager": "^20.3.0",
     "@nimiplatform/app-tools": "^0.17.0",
-    "@nimiplatform/nimi-coding": "^0.7.1",
-    "@tailwindcss/vite": "^4.3.5",
-    "@testing-library/dom": "^10.4.2",
-    "@testing-library/jest-dom": "^6.6.3",
-    "@testing-library/react": "^16.3.3",
-    "@types/node": "^24.19.5",
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
-    "jsdom": "^31.1.0",
-    "tailwindcss": "^4.3.5",
-    "typescript": "6.0.3",
-    "vite": "^8.4.2",
-    "vitest": "^5.1.2"
+    "@nimiplatform/nimi-coding": "0.7.1",
+    "@types/node": "^24.19.2",
+    "electron": "45.7.0",
+    "esbuild": "^0.28.2",
+    "pngjs": "^7.0.0",
+    "typescript": "^5.9.2",
+    "vitest": "^4.1.12",
+    "yaml": "^2.9.1"
   }
 }

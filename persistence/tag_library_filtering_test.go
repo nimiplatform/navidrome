@@ -1,0 +1,247 @@
+package persistence
+
+import (
+	"context"
+	"time"
+
+	"github.com/deluan/rest"
+	"github.com/navidrome/navidrome/db/sqlb"
+	"github.com/navidrome/navidrome/log"
+	"github.com/navidrome/navidrome/model"
+	"github.com/navidrome/navidrome/model/id"
+	"github.com/navidrome/navidrome/model/request"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const (
+	adminUserID   = "userid"
+	regularUserID = "2222"
+	libraryID1    = 1
+	libraryID2    = 2
+	libraryID3    = 3
+
+	tagNameGenre = "genre"
+	tagValueRock = "rock"
+	tagValuePop  = "pop"
+	tagValueJazz = "jazz"
+)
+
+var _ = Describe("Tag Library Filtering", func() {
+	var (
+		ctx       context.Context
+		tagRockID = id.NewTagID(tagNameGenre, tagValueRock)
+		tagPopID  = id.NewTagID(tagNameGenre, tagValuePop)
+		tagJazzID = id.NewTagID(tagNameGenre, tagValueJazz)
+	)
+
+	expectTagValues := func(tagList model.TagList, expected []string) {
+		tagValues := make([]string, len(tagList))
+		for i, tag := range tagList {
+			tagValues[i] = tag.TagValue
+		}
+		Expect(tagValues).To(ContainElements(expected))
+	}
+
+	BeforeEach(func() {
+		ctx = GinkgoT().Context()
+
+		// Generate unique path suffix to avoid conflicts with other tests
+		uniqueSuffix := time.Now().Format("20060102150405.000")
+
+		// Clean up database
+		db := testDB()
+		_, err := sqlb.Expr("DELETE FROM library_tag").Exec(ctx, db)
+		Expect(err).ToNot(HaveOccurred())
+		_, err = sqlb.Expr("DELETE FROM tag").Exec(ctx, db)
+		Expect(err).ToNot(HaveOccurred())
+		_, err = sqlb.Expr("DELETE FROM user_library WHERE user_id != ? AND user_id != ?", adminUserID, regularUserID).Exec(ctx, db)
+		Expect(err).ToNot(HaveOccurred())
+		_, err = sqlb.Expr("DELETE FROM library WHERE id > 1").Exec(ctx, db)
+		Expect(err).ToNot(HaveOccurred())
+
+		// Create test libraries with unique names and paths to avoid conflicts with other tests
+		_, err = sqlb.Expr("INSERT INTO library (id, name, path) VALUES (?, ?, ?)", libraryID2, "Library 2-"+uniqueSuffix, "/music/lib2-"+uniqueSuffix).Exec(ctx, db)
+		Expect(err).ToNot(HaveOccurred())
+		_, err = sqlb.Expr("INSERT INTO library (id, name, path) VALUES (?, ?, ?)", libraryID3, "Library 3-"+uniqueSuffix, "/music/lib3-"+uniqueSuffix).Exec(ctx, db)
+		Expect(err).ToNot(HaveOccurred())
+
+		// Give admin access to all libraries
+		for _, libID := range []int{libraryID1, libraryID2, libraryID3} {
+			_, err = sqlb.Expr("INSERT OR IGNORE INTO user_library (user_id, library_id) VALUES (?, ?)", adminUserID, libID).Exec(ctx, db)
+			Expect(err).ToNot(HaveOccurred())
+		}
+
+		// Create test tags
+		adminCtx := request.WithUser(log.NewContext(ctx), adminUser)
+		tagRepo := newSQLStore(testDB()).Tag()
+
+		createTag := func(libraryID int, name, value string) {
+			tag := model.Tag{ID: id.NewTagID(name, value), TagName: model.TagName(name), TagValue: value}
+			err := tagRepo.Add(adminCtx, libraryID, tag)
+			Expect(err).ToNot(HaveOccurred())
+		}
+
+		createTag(libraryID1, tagNameGenre, tagValueRock)
+		createTag(libraryID2, tagNameGenre, tagValuePop)
+		createTag(libraryID3, tagNameGenre, tagValueJazz)
+		createTag(libraryID2, tagNameGenre, tagValueRock) // Rock appears in both lib1 and lib2
+
+		// Set tag counts (manually for testing)
+		setCounts := func(tagID string, libID, albums, songs int) {
+			_, err := sqlb.Expr("UPDATE library_tag SET album_count = ?, media_file_count = ? WHERE tag_id = ? AND library_id = ?", albums, songs, tagID, libID).Exec(ctx, db)
+			Expect(err).ToNot(HaveOccurred())
+		}
+
+		setCounts(tagRockID, libraryID1, 5, 20)
+		setCounts(tagPopID, libraryID2, 3, 10)
+		setCounts(tagJazzID, libraryID3, 2, 8)
+		setCounts(tagRockID, libraryID2, 1, 4)
+
+		// Give regular user access to library 2, on top of the default library 1
+		_, err = sqlb.Expr("INSERT INTO user_library (user_id, library_id) VALUES (?, ?)", regularUserID, libraryID2).Exec(ctx, db)
+		Expect(err).ToNot(HaveOccurred())
+	})
+
+	Describe("TagRepository Library Filtering", func() {
+		// Helper to create repository and read all tags
+		readAllTags := func(user *model.User, filters ...rest.QueryOptions) model.TagList {
+			userCtx := ctx
+			if user != nil {
+				userCtx = request.WithUser(log.NewContext(ctx), *user)
+			}
+
+			repo := newSQLStore(testDB()).Tag()
+
+			var opts rest.QueryOptions
+			if len(filters) > 0 {
+				opts = filters[0]
+			}
+
+			tags, err := repo.ReadAll(userCtx, opts)
+			Expect(err).ToNot(HaveOccurred())
+			return tags
+		}
+
+		// Helper to count tags
+		countTags := func(user *model.User) int64 {
+			userCtx := ctx
+			if user != nil {
+				userCtx = request.WithUser(log.NewContext(ctx), *user)
+			}
+
+			repo := newSQLStore(testDB()).Tag()
+
+			count, err := repo.Count(userCtx)
+			Expect(err).ToNot(HaveOccurred())
+			return count
+		}
+
+		Context("Admin User", func() {
+			It("should see all tags even without user_library assignments", func() {
+				unassignedAdmin := model.User{ID: "admin-without-libraries", IsAdmin: true}
+				Expect(readAllTags(&unassignedAdmin)).To(HaveLen(3))
+				Expect(countTags(&unassignedAdmin)).To(Equal(int64(3)))
+			})
+		})
+
+		Context("Regular User with Limited Library Access", func() {
+			It("should only see tags from accessible libraries", func() {
+				tags := readAllTags(&regularUser)
+				// Should see rock (libraries 1,2) and pop (library 2), but not jazz (library 3)
+				Expect(tags).To(HaveLen(2))
+			})
+
+			It("should respect explicit library_id filters within accessible libraries", func() {
+				tags := readAllTags(&regularUser, rest.QueryOptions{
+					Filters: map[string]any{"library_id": libraryID2},
+				})
+				// Should see only tags from library 2: pop and rock(lib2)
+				Expect(tags).To(HaveLen(2))
+				expectTagValues(tags, []string{tagValuePop, tagValueRock})
+			})
+
+			It("should not return tags when filtering by inaccessible library", func() {
+				tags := readAllTags(&regularUser, rest.QueryOptions{
+					Filters: map[string]any{"library_id": libraryID3},
+				})
+				// Should return no tags since user can't access library 3
+				Expect(tags).To(BeEmpty())
+			})
+
+			It("should filter by library 1 correctly", func() {
+				tags := readAllTags(&regularUser, rest.QueryOptions{
+					Filters: map[string]any{"library_id": libraryID1},
+				})
+				// Should see only rock from library 1
+				Expect(tags).To(HaveLen(1))
+				Expect(tags[0].TagValue).To(Equal(tagValueRock))
+			})
+		})
+
+		Context("Headless Processes (No User Context)", func() {
+			It("should see all tags from all libraries when no user is in context", func() {
+				tags := readAllTags(nil) // nil = headless context
+				// Should see all tags from all libraries (no filtering applied)
+				Expect(tags).To(HaveLen(3))
+				expectTagValues(tags, []string{tagValueRock, tagValuePop, tagValueJazz})
+				Expect(countTags(nil)).To(Equal(int64(3)))
+			})
+
+			It("should calculate proper statistics from all libraries for headless processes", func() {
+				tags := readAllTags(nil)
+
+				// Find the rock tag (appears in libraries 1 and 2)
+				var rockTag *model.Tag
+				for _, tag := range tags {
+					if tag.TagValue == tagValueRock {
+						rockTag = &tag
+						break
+					}
+				}
+				Expect(rockTag).ToNot(BeNil())
+
+				// Should have stats from all libraries where rock appears
+				// Library 1: 5 albums, 20 songs
+				// Library 2: 1 album, 4 songs
+				// Total: 6 albums, 24 songs
+				Expect(rockTag.AlbumCount).To(Equal(6))
+				Expect(rockTag.SongCount).To(Equal(24))
+			})
+
+			It("should allow headless processes to apply explicit library_id filters", func() {
+				tags := readAllTags(nil, rest.QueryOptions{
+					Filters: map[string]any{"library_id": libraryID3},
+				})
+				// Should see only jazz from library 3
+				Expect(tags).To(HaveLen(1))
+				Expect(tags[0].TagValue).To(Equal(tagValueJazz))
+			})
+		})
+
+		Context("Admin User with Explicit Library Filtering", func() {
+			It("should see all tags when no filter is applied", func() {
+				tags := readAllTags(&adminUser)
+				Expect(tags).To(HaveLen(3))
+			})
+
+			It("should respect explicit library_id filters", func() {
+				tags := readAllTags(&adminUser, rest.QueryOptions{
+					Filters: map[string]any{"library_id": libraryID3},
+				})
+				// Should see only jazz from library 3
+				Expect(tags).To(HaveLen(1))
+				Expect(tags[0].TagValue).To(Equal(tagValueJazz))
+			})
+
+			It("should filter by library 2 correctly", func() {
+				tags := readAllTags(&adminUser, rest.QueryOptions{
+					Filters: map[string]any{"library_id": libraryID2},
+				})
+				// Should see pop and rock from library 2
+				Expect(tags).To(HaveLen(2))
+				expectTagValues(tags, []string{tagValuePop, tagValueRock})
+			})
+		})
+	})
+})

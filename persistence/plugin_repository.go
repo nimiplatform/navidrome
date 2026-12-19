@@ -1,0 +1,104 @@
+package persistence
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/deluan/rest"
+	. "github.com/navidrome/navidrome/db/sqlb"
+	"github.com/navidrome/navidrome/model"
+)
+
+type pluginRepository struct {
+	sqlRepository
+}
+
+func newPluginRepository(db DBTX) model.PluginRepository {
+	return &pluginRepository{newRepository[model.Plugin](db, "plugin", tableConfig{
+		filters: map[string]filterFunc{
+			"id":      idFilter("plugin"),
+			"enabled": booleanFilter,
+		},
+	})}
+}
+
+func (r *pluginRepository) isPermitted(ctx context.Context) bool {
+	user := loggedUser(ctx)
+	return user.IsAdmin
+}
+
+func (r *pluginRepository) ClearErrors(ctx context.Context) error {
+	if !r.isPermitted(ctx) {
+		return rest.ErrPermissionDenied
+	}
+	// An UPDATE takes the write lock even when nothing matches, so only run it when there is an error to clear
+	hasErrors, err := r.exists(ctx, NotEq{"last_error": ""})
+	if err != nil || !hasErrors {
+		return err
+	}
+	_, err = r.executeSQL(ctx, Update(r.tableName).Set("last_error", "").Where(NotEq{"last_error": ""}))
+	return err
+}
+
+func (r *pluginRepository) CountAll(ctx context.Context, options ...model.QueryOptions) (int64, error) {
+	if !r.isPermitted(ctx) {
+		return 0, rest.ErrPermissionDenied
+	}
+	sql := r.newSelect(ctx)
+	return r.count(ctx, sql, options...)
+}
+
+func (r *pluginRepository) Delete(ctx context.Context, id string) error {
+	if !r.isPermitted(ctx) {
+		return rest.ErrPermissionDenied
+	}
+	return r.delete(ctx, Eq{"id": id})
+}
+
+func (r *pluginRepository) Get(ctx context.Context, id string) (*model.Plugin, error) {
+	if !r.isPermitted(ctx) {
+		return nil, rest.ErrPermissionDenied
+	}
+	sel := r.newSelect(ctx).Where(Eq{"id": id}).Columns("*")
+	res, err := r.queryOne[model.Plugin](ctx, sel)
+	return &res, err
+}
+
+func (r *pluginRepository) GetAll(ctx context.Context, options ...model.QueryOptions) (model.Plugins, error) {
+	if !r.isPermitted(ctx) {
+		return nil, rest.ErrPermissionDenied
+	}
+	sel := r.newSelect(ctx, options...).Columns("*")
+	return r.queryAll[model.Plugins](ctx, sel)
+}
+
+func (r *pluginRepository) Put(ctx context.Context, plugin *model.Plugin) error {
+	if !r.isPermitted(ctx) {
+		return rest.ErrPermissionDenied
+	}
+
+	plugin.UpdatedAt = time.Now()
+
+	if plugin.ID == "" {
+		return errors.New("plugin ID cannot be empty")
+	}
+
+	_, err := r.executeSQL(ctx, Insert(r.tableName).Model(plugin).Set("created_at", plugin.UpdatedAt).OnConflictUpdate("id"))
+	return err
+}
+
+func (r *pluginRepository) Count(ctx context.Context, options ...rest.QueryOptions) (int64, error) {
+	return r.CountAll(ctx, r.parseRestOptions(ctx, options...))
+}
+
+func (r *pluginRepository) Read(ctx context.Context, id string) (*model.Plugin, error) {
+	return r.Get(ctx, id)
+}
+
+func (r *pluginRepository) ReadAll(ctx context.Context, options ...rest.QueryOptions) ([]model.Plugin, error) {
+	return r.GetAll(ctx, r.parseRestOptions(ctx, options...))
+}
+
+var _ model.PluginRepository = (*pluginRepository)(nil)
+var _ rest.Repository[model.Plugin] = (*pluginRepository)(nil)
