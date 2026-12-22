@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,8 @@ import {
   findFfmpegPath,
   hydrateNavidromeIndexHtml,
   isSandboxProtectedBackendPath,
+  loadNavidromeHostSettings,
+  saveNavidromeHostSettings,
   shouldProxyToBackend,
 } from '../../src-electron/backend.js';
 import {
@@ -117,7 +119,28 @@ describe('Navidrome Electron companion backend helpers', () => {
     expect(hydrated).not.toContain('{{');
   });
 
-  it('boots real navidrome.exe, scans ffmpeg-generated MP3s via TagLib, serves OpenSubsonic + CORS, and persists playlists in SQLite', async () => {
+  it('serializes atomic host settings writes per canonical path without leaving temp files', async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), 'navidrome-settings-'));
+    try {
+      await Promise.all([
+        saveNavidromeHostSettings(tempDir, { musicFolder: path.join(tempDir, 'm1'), preferredPort: 4533 }),
+        saveNavidromeHostSettings(tempDir, { musicFolder: path.join(tempDir, 'm2'), preferredPort: 4534 }),
+        saveNavidromeHostSettings(tempDir, { musicFolder: path.join(tempDir, 'm3'), preferredPort: 4535 }),
+      ]);
+
+      const loaded = await loadNavidromeHostSettings(tempDir);
+      expect(loaded.musicFolder).toBe(path.join(tempDir, 'm3'));
+      expect(loaded.preferredPort).toBe(4535);
+
+      const entries = readdirSync(tempDir);
+      expect(entries.filter((name) => name.endsWith('.tmp'))).toEqual([]);
+      expect(entries).toContain('navidrome-nimi-settings.json');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('boots real navidrome.exe, scans ffmpeg-generated MP3s via TagLib, serves OpenSubsonic + CORS, and persists/reopens playlists across restart', async () => {
     const repoRoot = process.cwd();
     const exeName = process.platform === 'win32' ? 'navidrome.exe' : 'navidrome';
     const binaryPath = path.join(repoRoot, 'dist-electron', 'bin', exeName);
@@ -256,35 +279,75 @@ describe('Navidrome Electron companion backend helpers', () => {
       expect(streamed.contentType).toMatch(/^audio\//iu);
       expect(streamed.bytes.length).toBeGreaterThan(500);
 
-      // 8. Verify integration.provide dispatcher operations against real Navidrome SQLite.
+      // 8. Verify integration.provide dispatcher operations against real Navidrome SQLite
+      //    and exact Feishin collaboration contract compatibility.
+      await expect(
+        dispatchLibraryIntegrationOperation(companion, 'library.list_playlists', '{}', null),
+      ).rejects.toThrow('NAVIDROME_AUTH_REQUIRED');
+
+      const unauthInfo = (await dispatchLibraryIntegrationOperation(
+        companion,
+        'library.server_info',
+        '{}',
+        null,
+      )) as { openSubsonicUrl: string; authenticated: boolean; status: string };
+      expect(unauthInfo.openSubsonicUrl).toBe(serverInfo.openSubsonicUrl);
+      expect(unauthInfo.authenticated).toBe(false);
+      expect(unauthInfo.status).toBe('ok');
+
       const infoOp = (await dispatchLibraryIntegrationOperation(
         companion,
         'library.server_info',
         '{}',
         auth,
-      )) as { openSubsonicUrl: string; scannedSongCount: number; scannedAlbumCount: number };
+      )) as {
+        openSubsonicUrl: string;
+        port: number;
+        musicFolder: string;
+        status: string;
+        serverVersion: string;
+        openSubsonicVersion: string;
+        authenticated: boolean;
+        scanning: boolean;
+        scannedSongCount: number;
+        scannedAlbumCount: number;
+        scannedArtistCount: number;
+        playlistCount: number;
+      };
       expect(infoOp.openSubsonicUrl).toBe(serverInfo.openSubsonicUrl);
+      expect(infoOp.port).toBe(serverInfo.port);
+      expect(infoOp.musicFolder).toBe(tempMusic);
+      expect(infoOp.status).toBe('ok');
+      expect(infoOp.serverVersion.length).toBeGreaterThan(0);
+      expect(infoOp.openSubsonicVersion.length).toBeGreaterThan(0);
+      expect(infoOp.authenticated).toBe(true);
+      expect(infoOp.scanning).toBe(false);
       expect(infoOp.scannedSongCount).toBe(2);
       expect(infoOp.scannedAlbumCount).toBe(1);
+      expect(infoOp.scannedArtistCount).toBe(1);
+      expect(infoOp.playlistCount).toBe(0);
 
       const searchOp = (await dispatchLibraryIntegrationOperation(
         companion,
         'library.search',
-        JSON.stringify({ query: 'Midnight' }),
+        JSON.stringify({ query: 'Midnight', artistCount: 10, albumCount: 10, songCount: 30 }),
         auth,
-      )) as { songs: Array<{ title: string }> };
-      expect(searchOp.songs.some((s) => s.title === 'Midnight Echo')).toBe(true);
+      )) as { query: string; songs: Array<{ id: string; title: string; artist: string; album: string; duration: number }> };
+      expect(searchOp.query).toBe('Midnight');
+      expect(searchOp.songs.some((s) => s.title === 'Midnight Echo' && s.artist === 'Nimi Quartet')).toBe(true);
 
+      const expectedSongIds = searchResult.songs.map((s) => s.id);
       const createdPlaylist = (await dispatchLibraryIntegrationOperation(
         companion,
         'library.create_playlist',
         JSON.stringify({
           name: 'Curated Loopback Focus',
-          songIds: searchResult.songs.map((s) => s.id),
+          songIds: expectedSongIds,
         }),
         auth,
-      )) as { ok: true; playlist: { id: string; name: string; songCount: number } };
+      )) as { ok: true; playlist: { id: string; name: string; songCount: number; duration: number; public: boolean } };
       expect(createdPlaylist.ok).toBe(true);
+      expect(createdPlaylist.playlist.id.length).toBeGreaterThan(0);
       expect(createdPlaylist.playlist.name).toBe('Curated Loopback Focus');
       expect(createdPlaylist.playlist.songCount).toBe(2);
 
@@ -293,15 +356,57 @@ describe('Navidrome Electron companion backend helpers', () => {
         'library.list_playlists',
         '{}',
         auth,
-      )) as { playlists: Array<{ name: string; songCount: number }> };
-      expect(listedPlaylists.playlists.some((p) => p.name === 'Curated Loopback Focus' && p.songCount === 2)).toBe(true);
+      )) as { playlists: Array<{ id: string; name: string; songCount: number }> };
+      expect(listedPlaylists.playlists.some((p) => p.id === createdPlaylist.playlist.id && p.name === 'Curated Loopback Focus' && p.songCount === 2)).toBe(true);
+
+      // Reopen playlist immediately via OpenSubsonic getPlaylist.view.
+      const reopenedBeforeRestart = await companion.getPlaylist(auth, createdPlaylist.playlist.id);
+      expect(reopenedBeforeRestart.id).toBe(createdPlaylist.playlist.id);
+      expect(reopenedBeforeRestart.name).toBe('Curated Loopback Focus');
+      expect(reopenedBeforeRestart.entries.map((song) => song.id)).toEqual(expectedSongIds);
+
+      // Disposing companion fails closed immediately with NAVIDROME_UNAVAILABLE.
+      companion.dispose();
+      expect(companion.isDisposed()).toBe(true);
+      await expect(companion.getServerInfo(auth)).rejects.toThrow('NAVIDROME_UNAVAILABLE');
 
       // 9. Verify real SQLite database file exists inside the isolated temp Nimi profile.
       expect(existsSync(path.join(tempProfile, 'navidrome-data', 'navidrome.db'))).toBe(true);
+
+      // 10. Stop backend and restart a fresh NavidromeBackend against the SAME userData profile,
+      //     then verify the saved playlist and scanned tracks reopen cleanly from SQLite!
+      await backend.stopAsync();
+      expect(backend.isStopped()).toBe(true);
+
+      const restartedBackend = new NavidromeBackend(repoRoot, tempProfile, false, {
+        preferredPort: 0,
+        musicFolder: tempMusic,
+        startupTimeoutMs: 30_000,
+      });
+      const restartedCompanion = new NavidromeLibraryCompanion(restartedBackend);
+      try {
+        await restartedBackend.waitForReady();
+        const playlistsAfterRestart = await restartedCompanion.listPlaylists(auth);
+        expect(playlistsAfterRestart.playlists.some((p) => p.id === createdPlaylist.playlist.id && p.name === 'Curated Loopback Focus')).toBe(true);
+
+        const reopenedAfterRestart = await restartedCompanion.getPlaylist(auth, createdPlaylist.playlist.id);
+        expect(reopenedAfterRestart.id).toBe(createdPlaylist.playlist.id);
+        expect(reopenedAfterRestart.name).toBe('Curated Loopback Focus');
+        expect(reopenedAfterRestart.songCount).toBe(2);
+        expect(reopenedAfterRestart.entries.map((song) => song.title).sort()).toEqual(['Midnight Echo', 'Solar Drift']);
+
+        const streamAfterRestart = await restartedCompanion.streamTrack(auth, reopenedAfterRestart.entries[0]!.id);
+        expect(streamAfterRestart.status).toBe(200);
+        expect(streamAfterRestart.contentType).toMatch(/^audio\//iu);
+        expect(streamAfterRestart.bytes.length).toBeGreaterThan(500);
+      } finally {
+        restartedCompanion.dispose();
+        await restartedBackend.stopAsync();
+      }
     } finally {
       await backend.stopAsync();
       await new Promise((resolve) => setTimeout(resolve, 400));
       rmSync(tempProfile, { recursive: true, force: true });
     }
-  }, 45_000);
+  }, 60_000);
 });

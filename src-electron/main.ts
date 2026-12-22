@@ -14,6 +14,7 @@ import {
   NavidromeLibraryCompanion,
   type SubsonicAuthCredentials,
 } from './library-companion.js';
+import { createNavidromeSessionLifecycle } from './session-lifecycle.js';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
 
@@ -59,9 +60,17 @@ const rendererUrl = developmentRendererUrl || productionRendererUrl;
 const allowedRendererUrls = [rendererUrl];
 
 let resettingRenderer = false;
+let rendererResetEpoch = 0;
 let quitting = false;
-let backend: NavidromeBackend | undefined;
-let libraryCompanion: NavidromeLibraryCompanion | undefined;
+let shutdownCompleted = false;
+
+const sessionLifecycle = createNavidromeSessionLifecycle<NavidromeBackend, NavidromeLibraryCompanion>({
+  createBackend: () => new NavidromeBackend(appRoot, app.getPath('userData'), IS_PRODUCTION_BUNDLE),
+  createCompanion: (activeBackend) => new NavidromeLibraryCompanion(activeBackend),
+  onResetRenderer: (afterTeardown) => {
+    resetAccountScopedRenderer(afterTeardown);
+  },
+});
 
 app.setName('Navidrome');
 if (process.platform === 'win32') {
@@ -95,10 +104,8 @@ void app.whenReady().then(async () => {
     app.dock?.setIcon(windowIcon);
   }
 
-  backend = new NavidromeBackend(appRoot, app.getPath('userData'), IS_PRODUCTION_BUNDLE);
-  libraryCompanion = new NavidromeLibraryCompanion(backend);
-
   try {
+    const { backend } = await sessionLifecycle.ensureBackend();
     await backend.waitForReady();
   } catch (error) {
     process.stderr.write(`[navidrome-backend] ${error instanceof Error ? error.message : String(error)}\n`);
@@ -110,32 +117,34 @@ void app.whenReady().then(async () => {
     allowedRendererUrls,
     assetMediaPlatform: { protocol, webRequest: session.defaultSession.webRequest, webContents },
     ipcMain,
-    onSessionInvalidated: resetAccountScopedRenderer,
+    onSessionReady: () => {
+      sessionLifecycle.onSessionReady();
+    },
+    onSessionInvalidated: (cause) => {
+      void sessionLifecycle.onSessionInvalidated(cause);
+    },
   });
 
   ipcMain.handle('navidrome:get-server-info', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
-      throw new Error('Navidrome server is not running.');
-    }
+    const { backend } = await sessionLifecycle.ensureBackend();
     return backend.waitForReady();
   });
 
   ipcMain.handle('navidrome:open-music-folder', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
+    const activeBackend = sessionLifecycle.getActiveBackend();
+    if (!activeBackend) {
       return false;
     }
-    const info = await backend.waitForReady();
+    const info = await activeBackend.waitForReady();
     const errText = await shell.openPath(info.musicFolder);
     return errText === '';
   });
 
   ipcMain.handle('navidrome:choose-music-folder', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
-      return null;
-    }
+    const { backend } = await sessionLifecycle.ensureBackend();
     const current = await backend.waitForReady();
     const targetWindow = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getAllWindows()[0];
     const dialogOptions: Electron.OpenDialogOptions = {
@@ -163,13 +172,14 @@ void app.whenReady().then(async () => {
       payload: { operation?: unknown; inputJson?: unknown; auth?: SubsonicAuthCredentials | null },
     ) => {
       assertAllowedIpcSender(event);
-      if (!libraryCompanion) {
+      const companion = sessionLifecycle.getActiveCompanion();
+      if (!companion) {
         throw new Error('NAVIDROME_UNAVAILABLE');
       }
       const operation = typeof payload?.operation === 'string' ? payload.operation : '';
       const inputJson = typeof payload?.inputJson === 'string' ? payload.inputJson : '{}';
       return dispatchLibraryIntegrationOperation(
-        libraryCompanion,
+        companion,
         operation,
         inputJson,
         payload?.auth ?? null,
@@ -189,13 +199,14 @@ void app.whenReady().then(async () => {
       if ((origin && origin !== renderer.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
         return new Response(null, { status: 403 });
       }
-      if (!backend) {
+      if (sessionLifecycle.isQuitting()) {
         return Response.json(
           { error: 'Navidrome local music server is not running.' },
           { status: 503 },
         );
       }
       try {
+        const { backend } = await sessionLifecycle.ensureBackend();
         return await backend.proxyRequest(url.pathname, url.search, request);
       } catch (error) {
         process.stderr.write(`[navidrome-proxy] ${error instanceof Error ? error.message : String(error)}\n`);
@@ -216,9 +227,9 @@ void app.whenReady().then(async () => {
         const devRes = await net.fetch(devHtmlRequest, { bypassCustomProtocolHandlers: true });
         if (devRes.ok) {
           const rawHtml = await devRes.text();
-          const liveConfig = backend
-            ? await backend.fetchLiveAppConfig().catch(() => ({ appConfigLiteral: '"{}"', version: 'v0.60.0' }))
-            : { appConfigLiteral: '"{}"', version: 'v0.60.0' };
+          const liveConfig = await sessionLifecycle.ensureBackend()
+            .then(({ backend }) => backend.fetchLiveAppConfig())
+            .catch(() => ({ appConfigLiteral: '"{}"', version: 'v0.60.0' }));
           const hydrated = hydrateNavidromeIndexHtml(rawHtml, liveConfig);
           const headers = new Headers(devRes.headers);
           headers.delete('content-length');
@@ -239,9 +250,9 @@ void app.whenReady().then(async () => {
         return new Response(null, { status: 404 });
       }
       const rawHtml = await readFile(indexFile, 'utf8');
-      const liveConfig = backend
-        ? await backend.fetchLiveAppConfig().catch(() => ({ appConfigLiteral: '"{}"', version: 'v0.60.0' }))
-        : { appConfigLiteral: '"{}"', version: 'v0.60.0' };
+      const liveConfig = await sessionLifecycle.ensureBackend()
+        .then(({ backend }) => backend.fetchLiveAppConfig())
+        .catch(() => ({ appConfigLiteral: '"{}"', version: 'v0.60.0' }));
       const hydrated = hydrateNavidromeIndexHtml(rawHtml, liveConfig);
       return new Response(hydrated, {
         status: 200,
@@ -255,13 +266,21 @@ void app.whenReady().then(async () => {
     const normalizedPath = url.pathname.startsWith('/app/')
       ? url.pathname.slice('/app'.length)
       : url.pathname;
-    const requestedPath = decodeURIComponent(normalizedPath);
+    let requestedPath: string;
+    try {
+      requestedPath = decodeURIComponent(normalizedPath);
+    } catch {
+      return new Response(null, { status: 400 });
+    }
+    if (requestedPath.includes('\0')) {
+      return new Response(null, { status: 400 });
+    }
     const resolvedFile = path.resolve(baseDir, `.${requestedPath}`);
-    if (
-      resolvedFile.startsWith(baseDir + path.sep)
-      && existsSync(resolvedFile)
-      && statSync(resolvedFile).isFile()
-    ) {
+    const normalizedBase = path.resolve(baseDir);
+    const within = process.platform === 'win32'
+      ? resolvedFile.toLowerCase().startsWith(`${normalizedBase.toLowerCase()}${path.sep}`)
+      : resolvedFile.startsWith(`${normalizedBase}${path.sep}`);
+    if (within && existsSync(resolvedFile) && statSync(resolvedFile).isFile()) {
       return net.fetch(pathToFileURL(resolvedFile).href);
     }
 
@@ -282,31 +301,50 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   quitting = true;
-  backend?.stop();
-  backend = undefined;
-  libraryCompanion = undefined;
+  if (shutdownCompleted) {
+    return;
+  }
+  event.preventDefault();
+  void Promise.race([
+    sessionLifecycle.shutdown(),
+    new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+  ]).finally(() => {
+    shutdownCompleted = true;
+    app.exit(0);
+  });
 });
 
-// Resets only the renderer's Nimi AI / Integration session (unregistering library.v1);
-// machine-local app-owned-os-storage userData and the embedded Go server remain on this PC.
-function resetAccountScopedRenderer(): void {
+// Unconditionally tears down renderer windows after sessionLifecycle stops the
+// Navidrome backend and library companion; recreates a clean window once the
+// previous backend process has cleanly exited (unless the app is quitting).
+function resetAccountScopedRenderer(afterTeardown?: Promise<void>): void {
   const windows = BrowserWindow.getAllWindows();
   if (quitting || windows.length === 0) {
     return;
   }
+  const myResetEpoch = ++rendererResetEpoch;
   resettingRenderer = true;
-  try {
-    for (const win of windows) {
-      win.destroy();
-    }
-    void createMainWindow().catch((error: unknown) => {
-      process.stderr.write(`[nimi-app-session-reset] ${error instanceof Error ? error.message : String(error)}\n`);
-    });
-  } finally {
-    resettingRenderer = false;
+  for (const win of windows) {
+    win.destroy();
   }
+  void Promise.resolve(afterTeardown)
+    .catch(() => undefined)
+    .then(async () => {
+      if (quitting || myResetEpoch !== rendererResetEpoch) {
+        return;
+      }
+      await createMainWindow();
+    })
+    .catch((error: unknown) => {
+      process.stderr.write(`[nimi-app-session-reset] ${error instanceof Error ? error.message : String(error)}\n`);
+    })
+    .finally(() => {
+      if (myResetEpoch === rendererResetEpoch) {
+        resettingRenderer = false;
+      }
+    });
 }
 
 async function createMainWindow(): Promise<void> {
@@ -328,7 +366,12 @@ async function createMainWindow(): Promise<void> {
   chromeHost.bindWindow(win);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedElectronRendererUrl(url, allowedRendererUrls) || shouldProxyToBackend(new URL(url).pathname)) {
+    try {
+      const parsed = new URL(url);
+      if (!isAllowedElectronRendererUrl(url, allowedRendererUrls) || shouldProxyToBackend(parsed.pathname)) {
+        event.preventDefault();
+      }
+    } catch {
       event.preventDefault();
     }
   });

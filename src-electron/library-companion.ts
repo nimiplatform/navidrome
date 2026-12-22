@@ -89,6 +89,10 @@ export interface LibraryListPlaylistsOutput {
   readonly playlists: readonly LibraryPlaylistItem[];
 }
 
+export interface LibraryPlaylistDetailOutput extends LibraryPlaylistItem {
+  readonly entries: readonly LibrarySongItem[];
+}
+
 export interface LibraryCreatePlaylistInput {
   readonly name: string;
   readonly songIds: readonly string[];
@@ -239,23 +243,51 @@ export function buildOpenSubsonicUrl(
 }
 
 export class NavidromeLibraryCompanion {
+  private readonly lifetime = new AbortController();
+
   constructor(private readonly backend: NavidromeBackend) {}
+
+  dispose(): void {
+    if (!this.lifetime.signal.aborted) {
+      this.lifetime.abort();
+    }
+  }
+
+  isDisposed(): boolean {
+    return this.lifetime.signal.aborted;
+  }
+
+  private assertActive(): void {
+    if (this.lifetime.signal.aborted || this.backend.isStopped()) {
+      throw new Error('NAVIDROME_UNAVAILABLE');
+    }
+  }
 
   private async callSubsonic(
     endpoint: string,
     auth: SubsonicAuthCredentials,
     params: Record<string, string | number | boolean | readonly string[] | undefined> = {},
   ): Promise<NonNullable<SubsonicEnvelope['subsonic-response']>> {
+    this.assertActive();
     if (!isValidAuth(auth)) {
       throw new Error('NAVIDROME_AUTH_REQUIRED');
     }
     const info = await this.backend.waitForReady();
+    this.assertActive();
     const url = buildOpenSubsonicUrl(info.openSubsonicUrl, endpoint, auth, params);
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(15_000),
-    });
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(15_000)]),
+      });
+    } catch (error) {
+      if (this.lifetime.signal.aborted || this.backend.isStopped()) {
+        throw new Error('NAVIDROME_UNAVAILABLE');
+      }
+      throw error;
+    }
     if (!response.ok) {
       throw new Error('NAVIDROME_API_ERROR');
     }
@@ -272,7 +304,9 @@ export class NavidromeLibraryCompanion {
   }
 
   async getServerInfo(auth?: SubsonicAuthCredentials | null): Promise<LibraryServerInfoOutput> {
+    this.assertActive();
     const info: NavidromeServerInfo = await this.backend.waitForReady();
+    this.assertActive();
     let serverVersion = 'Navidrome';
     let openSubsonicVersion = OPENSUBSONIC_PROTOCOL_VERSION;
     let authenticated = false;
@@ -302,6 +336,7 @@ export class NavidromeLibraryCompanion {
         scannedAlbumCount = albumsRes.albumList2?.album?.length ?? 0;
         playlistCount = playlistsRes.playlists?.playlist?.length ?? 0;
       } catch {
+        this.assertActive();
         // Return reachable server metadata even before the user signs in.
       }
     }
@@ -395,6 +430,27 @@ export class NavidromeLibraryCompanion {
     };
   }
 
+  async getPlaylist(
+    auth: SubsonicAuthCredentials,
+    playlistId: string,
+  ): Promise<LibraryPlaylistDetailOutput> {
+    const normalizedId = playlistId.trim();
+    if (!normalizedId) {
+      throw new Error('NAVIDROME_INVALID_INPUT');
+    }
+    const res = await this.callSubsonic('getPlaylist', auth, { id: normalizedId });
+    const raw = res.playlist;
+    if (!raw) {
+      throw new Error('NAVIDROME_API_ERROR');
+    }
+    const base = mapPlaylist(raw);
+    const rawEntries = Array.isArray(raw.entry) ? (raw.entry as ReadonlyArray<Record<string, unknown>>) : [];
+    return {
+      ...base,
+      entries: rawEntries.map(mapSong),
+    };
+  }
+
   async createPlaylist(
     auth: SubsonicAuthCredentials,
     input: LibraryCreatePlaylistInput,
@@ -435,15 +491,25 @@ export class NavidromeLibraryCompanion {
     auth: SubsonicAuthCredentials,
     songId: string,
   ): Promise<{ readonly status: number; readonly contentType: string; readonly bytes: Uint8Array }> {
+    this.assertActive();
     if (!isValidAuth(auth)) {
       throw new Error('NAVIDROME_AUTH_REQUIRED');
     }
     const info = await this.backend.waitForReady();
+    this.assertActive();
     const url = buildOpenSubsonicUrl(info.openSubsonicUrl, 'stream', auth, { id: songId });
-    const response = await fetch(url, {
-      method: 'GET',
-      signal: AbortSignal.timeout(15_000),
-    });
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(15_000)]),
+      });
+    } catch (error) {
+      if (this.lifetime.signal.aborted || this.backend.isStopped()) {
+        throw new Error('NAVIDROME_UNAVAILABLE');
+      }
+      throw error;
+    }
     const bytes = new Uint8Array(await response.arrayBuffer());
     return {
       status: response.status,

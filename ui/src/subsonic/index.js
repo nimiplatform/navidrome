@@ -144,6 +144,14 @@ const getTranscodeDecision = async (songId, browserProfile) => {
   return subsonicResponse.transcodeDecision
 }
 
+const createPlaylist = (name, songId) => {
+  const createUrl = url('createPlaylist', null, { name, songId })
+  if (!createUrl) {
+    return Promise.reject(new Error('Sign in to Navidrome to save playlists.'))
+  }
+  return httpClient(createUrl)
+}
+
 const streamUrl = (id, options) => {
   return baseUrl(
     url('stream', id, {
@@ -174,4 +182,5 @@ export default {
   getTopSongs,
   getSimilarSongs2,
   getTranscodeDecision,
+  createPlaylist,
 }

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { useNotify, useRefresh } from 'react-admin'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useDataProvider, useNotify, useRefresh } from 'react-admin'
 import {
   Box,
   Button,
@@ -23,12 +23,12 @@ import {
   makeStyles,
 } from '@material-ui/core'
 import { MdClose, MdPlaylistAdd, MdQueueMusic, MdStop } from 'react-icons/md'
-import { httpClient } from '../dataProvider'
 import subsonic from '../subsonic'
 import {
   MUSIC_CURATOR_SLOT_ID,
   runMusicCuratorStream,
 } from './curator'
+import { subscribeNimiAccountSessionCleared } from './runtime-lifecycle'
 
 const useStyles = makeStyles((theme) => ({
   header: {
@@ -103,16 +103,24 @@ const LINER_PRESETS = [
   'Write musicologist liner notes for my top albums',
 ]
 
-async function fetchRealLibrarySnapshot() {
+async function fetchRealLibrarySnapshot(dataProvider) {
   const [songsRes, albumsRes] = await Promise.all([
-    httpClient('/api/song?_start=0&_end=150&_sort=playCount&_order=DESC'),
-    httpClient('/api/album?_start=0&_end=40&_sort=recently_added&_order=DESC'),
+    dataProvider.getList('song', {
+      pagination: { page: 1, perPage: 150 },
+      sort: { field: 'playCount', order: 'DESC' },
+      filter: {},
+    }),
+    dataProvider.getList('album', {
+      pagination: { page: 1, perPage: 40 },
+      sort: { field: 'recently_added', order: 'DESC' },
+      filter: {},
+    }),
   ])
 
-  const rawSongs = Array.isArray(songsRes.json) ? songsRes.json : []
-  const rawAlbums = Array.isArray(albumsRes.json) ? albumsRes.json : []
-  const totalSongs = Number(songsRes.headers.get('x-total-count')) || rawSongs.length
-  const totalAlbums = Number(albumsRes.headers.get('x-total-count')) || rawAlbums.length
+  const rawSongs = Array.isArray(songsRes.data) ? songsRes.data : []
+  const rawAlbums = Array.isArray(albumsRes.data) ? albumsRes.data : []
+  const totalSongs = Number(songsRes.total) || rawSongs.length
+  const totalAlbums = Number(albumsRes.total) || rawAlbums.length
 
   return {
     totalSongs,
@@ -142,6 +150,7 @@ async function fetchRealLibrarySnapshot() {
 
 export const NimiMusicCuratorDialog = ({ open, onClose }) => {
   const classes = useStyles()
+  const dataProvider = useDataProvider()
   const notify = useNotify()
   const refresh = useRefresh()
 
@@ -159,11 +168,31 @@ export const NimiMusicCuratorDialog = ({ open, onClose }) => {
   const abortRef = useRef(null)
 
   useEffect(() => {
+    const unsubscribe = subscribeNimiAccountSessionCleared(() => {
+      abortRef.current?.abort()
+      setOutputText('')
+      setDraft(null)
+      setPlaylistName('')
+      setSelectedIds([])
+      setErrorMessage('')
+    })
+    return () => {
+      unsubscribe()
+      abortRef.current?.abort()
+    }
+  }, [])
+
+  const loadLibrary = useCallback(
+    () => fetchRealLibrarySnapshot(dataProvider),
+    [dataProvider],
+  )
+
+  useEffect(() => {
     if (!open) return
     let mounted = true
     setLoadingLibrary(true)
     setErrorMessage('')
-    fetchRealLibrarySnapshot()
+    loadLibrary()
       .then((snap) => {
         if (mounted) setLibrary(snap)
       })
@@ -182,7 +211,7 @@ export const NimiMusicCuratorDialog = ({ open, onClose }) => {
     return () => {
       mounted = false
     }
-  }, [open])
+  }, [open, loadLibrary])
 
   const handleClose = () => {
     if (running || saving) return
@@ -203,7 +232,7 @@ export const NimiMusicCuratorDialog = ({ open, onClose }) => {
     if (!activeLibrary) {
       setLoadingLibrary(true)
       try {
-        activeLibrary = await fetchRealLibrarySnapshot()
+        activeLibrary = await loadLibrary()
         setLibrary(activeLibrary)
       } catch (err) {
         setLoadingLibrary(false)
@@ -270,14 +299,7 @@ export const NimiMusicCuratorDialog = ({ open, onClose }) => {
     setSaving(true)
     setErrorMessage('')
     try {
-      const createUrl = subsonic.url('createPlaylist', null, {
-        name: trimmedName,
-        songId: selectedIds,
-      })
-      if (!createUrl) {
-        throw new Error('Sign in to Navidrome to save playlists.')
-      }
-      const { json } = await httpClient(createUrl)
+      const { json } = await subsonic.createPlaylist(trimmedName, selectedIds)
       const envelope = json?.['subsonic-response']
       if (!envelope || envelope.status !== 'ok') {
         throw new Error(

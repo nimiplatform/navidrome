@@ -29,7 +29,7 @@ Navidrome supports two distinct collaboration paths with clear authentication an
 ## Data, storage, and account isolation
 
 - Under `app-owned-os-storage`, your SQLite catalog database (`navidrome-data/navidrome.db`), artwork/transcoding cache (`navidrome-data/cache/`), host settings (`navidrome-nimi-settings.json`), and default local music directory (`music/`) live inside Electron `userData` for **this PC's local OS user and Nimi host installation profile**—they are **not** isolated per Nimi account.
-- Signing out of or switching a Nimi account resets only the renderer's Nimi AI / Integration session and stops the active `io.github.nimiplatform.navidrome.library.v1` companion provider; your local Navidrome SQLite catalog, local Navidrome server accounts, and local music files remain on this PC under the app's OS storage profile.
+- Signing out of, revoking, or switching a Nimi account unconditionally stops the running embedded Navidrome backend process and `io.github.nimiplatform.navidrome.library.v1` companion provider and resets the renderer window cleanly; your local Navidrome SQLite catalog, local Navidrome server accounts, and local music files remain on this PC under the app's OS storage profile.
 - Navidrome scans your configured local music folder read-only and never modifies or uploads your audio files. External integrations, analytics/insights collection, and Gravatar lookups are disabled by default.
 - When you invoke the **AI Music Curator**, only your prompt and compact catalog metadata (track titles, artists, albums, genres, years, durations, play counts, and star/favorite flags—never raw audio bytes) are sent to your selected Nimi Runtime model.
 

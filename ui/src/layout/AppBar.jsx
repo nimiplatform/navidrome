@@ -217,14 +217,18 @@ const CustomUserMenu = ({ onClick, ...rest }) => {
           dialog={AboutDialog}
         />
       </UserMenu>
-      <NimiMusicCuratorDialog
-        open={curatorOpen}
-        onClose={() => setCuratorOpen(false)}
-      />
-      <OpenSubsonicDialog
-        open={openSubsonicOpen}
-        onClose={() => setOpenSubsonicOpen(false)}
-      />
+      {curatorOpen && (
+        <NimiMusicCuratorDialog
+          open={curatorOpen}
+          onClose={() => setCuratorOpen(false)}
+        />
+      )}
+      {openSubsonicOpen && (
+        <OpenSubsonicDialog
+          open={openSubsonicOpen}
+          onClose={() => setOpenSubsonicOpen(false)}
+        />
+      )}
       <Dialogs />
     </>
   )

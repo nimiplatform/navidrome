@@ -4,6 +4,7 @@ import {
   type NimiRequireRuntimeBlockedResult,
 } from '@nimiplatform/app-shell';
 import type { NimiLocalAppTextMessage } from '@nimiplatform/sdk';
+import { registerActiveNimiOperation } from './runtime-lifecycle.js';
 
 export const MUSIC_CURATOR_SLOT_ID = 'music_curator';
 
@@ -316,6 +317,7 @@ export async function runMusicCuratorStream(
     void Promise.resolve(stream.cancel()).catch(() => undefined);
   };
 
+  const unregisterActiveOp = registerActiveNimiOperation(cancelStream);
   options.signal?.addEventListener('abort', cancelStream, { once: true });
   scope.signal.addEventListener('abort', cancelStream, { once: true });
 
@@ -363,6 +365,7 @@ export async function runMusicCuratorStream(
       text: accumulated,
     };
   } finally {
+    unregisterActiveOp();
     options.signal?.removeEventListener('abort', cancelStream);
     scope.signal.removeEventListener('abort', cancelStream);
   }

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 
@@ -222,15 +223,48 @@ export async function loadNavidromeHostSettings(userDataDir: string): Promise<Na
   }
 }
 
+const settingsWriteQueues = new Map<string, Promise<void>>();
+
+function canonicalQueueKey(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function enqueueSerializedFileWrite(filePath: string, task: () => Promise<void>): Promise<void> {
+  const key = canonicalQueueKey(filePath);
+  const previous = settingsWriteQueues.get(key) ?? Promise.resolve();
+  const next = previous.then(task, task);
+  const tracked = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  settingsWriteQueues.set(key, tracked);
+  void tracked.finally(() => {
+    if (settingsWriteQueues.get(key) === tracked) {
+      settingsWriteQueues.delete(key);
+    }
+  });
+  return next;
+}
+
 export async function saveNavidromeHostSettings(
   userDataDir: string,
   settings: NavidromeHostSettings,
 ): Promise<void> {
   const settingsPath = path.join(userDataDir, SETTINGS_FILENAME);
-  await mkdir(userDataDir, { recursive: true, mode: 0o700 });
-  await writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
+  await enqueueSerializedFileWrite(settingsPath, async () => {
+    await mkdir(userDataDir, { recursive: true, mode: 0o700 });
+    const tempPath = path.join(userDataDir, `.${SETTINGS_FILENAME}.${randomUUID()}.tmp`);
+    try {
+      await writeFile(tempPath, `${JSON.stringify(settings, null, 2)}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      await rename(tempPath, settingsPath);
+    } catch (error) {
+      await rm(tempPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
   });
 }
 
@@ -286,6 +320,9 @@ async function waitForPingReady(
 export class NavidromeBackend {
   private child?: ChildProcessWithoutNullStreams;
   private lifetime = new AbortController();
+  private disposed = false;
+  private folderMutationEpoch = 0;
+  private folderMutationQueue: Promise<void> = Promise.resolve();
   private ready: Promise<NavidromeServerInfo>;
   private activeInfo?: NavidromeServerInfo;
   private readonly ffmpegPath: string | null;
@@ -300,7 +337,11 @@ export class NavidromeBackend {
     this.ffmpegPath = findFfmpegPath();
     this.startupTimeoutMs = options.startupTimeoutMs ?? 30_000;
     this.ready = this.start();
-    this.ready.catch(() => this.stop());
+    this.ready.catch(() => this.stopChildProcess());
+  }
+
+  isStopped(): boolean {
+    return this.disposed;
   }
 
   resolveBinaryPath(): string {
@@ -435,22 +476,53 @@ export class NavidromeBackend {
   }
 
   async updateMusicFolder(nextMusicFolder: string): Promise<NavidromeServerInfo> {
+    if (this.disposed) {
+      throw new Error('Navidrome backend has been stopped.');
+    }
     const normalized = path.resolve(nextMusicFolder);
     if (!existsSync(normalized)) {
       throw new Error(`Selected music folder does not exist: ${normalized}`);
     }
 
-    const prevPort = this.activeInfo?.port;
-    await saveNavidromeHostSettings(this.userDataDir, {
-      musicFolder: normalized,
-      ...(prevPort ? { preferredPort: prevPort } : {}),
+    const mutationEpoch = ++this.folderMutationEpoch;
+    const run = this.folderMutationQueue.then(async () => {
+      if (this.disposed) {
+        throw new Error('Navidrome backend has been stopped.');
+      }
+      if (mutationEpoch !== this.folderMutationEpoch) {
+        throw new Error('Music folder update was superseded by a newer request.');
+      }
+      const prevPort = this.activeInfo?.port;
+      await saveNavidromeHostSettings(this.userDataDir, {
+        musicFolder: normalized,
+        ...(prevPort ? { preferredPort: prevPort } : {}),
+      });
+      if (this.disposed || mutationEpoch !== this.folderMutationEpoch) {
+        throw new Error(
+          this.disposed
+            ? 'Navidrome backend has been stopped.'
+            : 'Music folder update was superseded by a newer request.',
+        );
+      }
+      await this.stopChildProcessAsync();
+      if (this.disposed || mutationEpoch !== this.folderMutationEpoch) {
+        throw new Error(
+          this.disposed
+            ? 'Navidrome backend has been stopped.'
+            : 'Music folder update was superseded by a newer request.',
+        );
+      }
+      this.lifetime = new AbortController();
+      const nextReady = this.start(normalized);
+      this.ready = nextReady;
+      nextReady.catch(() => this.stopChildProcess());
+      return nextReady;
     });
-
-    await this.stopAsync();
-    this.lifetime = new AbortController();
-    this.ready = this.start(normalized);
-    this.ready.catch(() => this.stop());
-    return this.ready;
+    this.folderMutationQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   async proxyRequest(pathname: string, search: string, request: Request): Promise<Response> {
@@ -495,20 +567,21 @@ export class NavidromeBackend {
     });
   }
 
-  stop(): void {
+  private stopChildProcess(): ChildProcessWithoutNullStreams | undefined {
     if (!this.lifetime.signal.aborted) {
       this.lifetime.abort();
     }
     this.activeInfo = undefined;
-    if (this.child && !this.child.killed) {
-      this.child.kill();
+    const child = this.child;
+    if (child && !child.killed) {
+      child.kill();
     }
     this.child = undefined;
+    return child;
   }
 
-  async stopAsync(): Promise<void> {
-    const child = this.child;
-    this.stop();
+  private async stopChildProcessAsync(): Promise<void> {
+    const child = this.stopChildProcess();
     if (!child || child.exitCode !== null) {
       return;
     }
@@ -519,5 +592,17 @@ export class NavidromeBackend {
         resolve();
       });
     });
+  }
+
+  stop(): void {
+    this.disposed = true;
+    this.folderMutationEpoch += 1;
+    this.stopChildProcess();
+  }
+
+  async stopAsync(): Promise<void> {
+    this.disposed = true;
+    this.folderMutationEpoch += 1;
+    await this.stopChildProcessAsync();
   }
 }

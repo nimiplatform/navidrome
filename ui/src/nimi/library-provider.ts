@@ -1,14 +1,13 @@
-import {
-  getNimiShell,
-  waitForNimiShell,
-  type NimiAppScope,
-  type NimiShellElement,
+import type {
+  NimiAppScope,
+  NimiShellElement,
 } from '@nimiplatform/app-shell';
 import {
   getLocalIntegrationProvider,
   type NimiAppIntegrationProvider,
   type NimiIntegrationProviderOperation,
 } from '@nimiplatform/sdk/app';
+import { attachPassiveNimiLifecycle } from './runtime-lifecycle.js';
 
 export const NAVIDROME_LIBRARY_INTEGRATION_ID = 'io.github.nimiplatform.navidrome.library.v1';
 export const NAVIDROME_LIBRARY_DISPLAY_NAME = 'Navidrome · Music Library';
@@ -251,6 +250,23 @@ async function defaultExecutor(
   return host.invokeLibraryOperation(operation, inputJson, auth);
 }
 
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function serveNavidromeIntegrationScope(
   provider: NimiAppIntegrationProvider,
   executor: LibraryOperationExecutor,
@@ -271,7 +287,7 @@ export async function serveNavidromeIntegrationScope(
         batch = await provider.pollProvider({ waitMs: 25_000 });
       } catch {
         if (signal.aborted) break;
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await waitAbortable(1500, signal);
         continue;
       }
 
@@ -306,8 +322,9 @@ export async function serveNavidromeIntegrationScope(
 }
 
 /**
- * Passively attaches to `<nimi-shell>` and registers Navidrome as a local
- * `integration.provide` provider whenever the Runtime scope is connected.
+ * Passively attaches to `<nimi-shell>` via `@nimiplatform/app-shell@0.27.0`
+ * lifecycle semantics and registers Navidrome as a local `integration.provide`
+ * provider whenever a non-revoked Runtime scope is connected.
  * Never opens Nimi Center or interrupts local/offline usage.
  */
 export function attachNavidromeIntegrationProvider(
@@ -323,7 +340,6 @@ export function attachNavidromeIntegrationProvider(
   let disposed = false;
   let activeController: AbortController | null = null;
   let activeScopeRef: NimiAppScope | null = null;
-  let boundShell: NimiShellElement | null = null;
 
   const stopCurrent = (): void => {
     activeController?.abort();
@@ -331,9 +347,8 @@ export function attachNavidromeIntegrationProvider(
     activeScopeRef = null;
   };
 
-  const startForScope = (scope: NimiAppScope | null | undefined): void => {
-    if (disposed) return;
-    if (!scope || scope.signal.aborted) {
+  const startForScope = (scope: NimiAppScope): void => {
+    if (disposed || scope.signal.aborted) {
       stopCurrent();
       return;
     }
@@ -363,39 +378,15 @@ export function attachNavidromeIntegrationProvider(
       });
   };
 
-  const onScopeChange = (event: Event): void => {
-    const detail = (event as CustomEvent<{ scope?: NimiAppScope | null }>).detail;
-    startForScope(detail?.scope ?? null);
-  };
-
-  const onRevoked = (): void => {
-    stopCurrent();
-  };
-
-  const bind = (shell: NimiShellElement): void => {
-    if (disposed || boundShell === shell) return;
-    boundShell = shell;
-    shell.addEventListener('nimi:scope-change', onScopeChange);
-    shell.addEventListener('nimi:revoked', onRevoked);
-    startForScope(shell.scope);
-  };
-
-  const immediate = options.shell ?? getNimiShell();
-  if (immediate) {
-    bind(immediate);
-  } else if (typeof document !== 'undefined') {
-    void waitForNimiShell({ timeoutMs: 15_000 })
-      .then((shell) => bind(shell))
-      .catch(() => undefined);
-  }
+  const detachLifecycle = attachPassiveNimiLifecycle({
+    shell: options.shell,
+    onScopeActive: startForScope,
+    onScopeInactive: stopCurrent,
+  });
 
   return () => {
     disposed = true;
+    detachLifecycle();
     stopCurrent();
-    if (boundShell) {
-      boundShell.removeEventListener('nimi:scope-change', onScopeChange);
-      boundShell.removeEventListener('nimi:revoked', onRevoked);
-      boundShell = null;
-    }
   };
 }

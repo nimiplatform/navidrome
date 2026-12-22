@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { useNotify } from 'react-admin'
 import {
   Box,
@@ -69,7 +69,7 @@ export const OpenSubsonicDialog = ({ open, onClose }) => {
     (typeof localStorage !== 'undefined' && localStorage.getItem('username')) ||
     ''
 
-  const loadInfo = async () => {
+  const loadInfo = useCallback(async () => {
     const host = getNavidromeHostBridge()
     if (!host) {
       setServerInfo({
@@ -92,13 +92,13 @@ export const OpenSubsonicDialog = ({ open, onClose }) => {
     } finally {
       setLoading(false)
     }
-  }
+  }, [notify])
 
   useEffect(() => {
     if (open) {
       void loadInfo()
     }
-  }, [open])
+  }, [open, loadInfo])
 
   const handleCopyUrl = async () => {
     if (!serverInfo?.openSubsonicUrl) return
