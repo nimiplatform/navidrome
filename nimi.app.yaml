@@ -75,6 +75,7 @@ safety_profile:
     sensitive_data_categories: []
   high_impact_decision_uses: []
 metadata:
+  release_notes: NIMI_RELEASE_NOTES.md
   icon: ui/public/android-chrome-512x512.png
   author: Deluan Quintão and Navidrome contributors; Nimi adaptation contributors
   homepage_url: https://github.com/nimiplatform/navidrome

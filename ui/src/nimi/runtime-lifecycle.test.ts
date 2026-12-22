@@ -5,12 +5,8 @@ import type {
   NimiShellElement,
 } from '@nimiplatform/app-shell';
 import {
-  NIMI_REVOCATION_REASON_CODES,
   attachPassiveNimiLifecycle,
-  isExplicitSignedOutSnapshot,
-  isNimiSnapshotRevoked,
   registerActiveNimiOperation,
-  resolveNimiViewKey,
   type PassiveNimiLifecycleState,
 } from './runtime-lifecycle.js';
 import { attachNavidromeIntegrationProvider } from './library-provider.js';
@@ -22,9 +18,7 @@ class MockNimiShell extends EventTarget {
   constructor(initialSnapshot: NimiAppSessionSnapshot) {
     super();
     this.snapshot = initialSnapshot;
-    this.scope = initialSnapshot.runtime.status === 'connected'
-      ? initialSnapshot.runtime.scope
-      : initialSnapshot.webView?.scope ?? null;
+    this.scope = initialSnapshot.view?.scope ?? null;
   }
 
   emitSnapshot(
@@ -41,9 +35,7 @@ class MockNimiShell extends EventTarget {
     },
   ): void {
     this.snapshot = next;
-    this.scope = next.runtime.status === 'connected'
-      ? next.runtime.scope
-      : next.webView?.scope ?? null;
+    this.scope = next.view?.scope ?? null;
 
     if (options?.emitRevoked) {
       this.dispatchEvent(new CustomEvent('nimi:revoked', { detail: options.emitRevoked }));
@@ -79,332 +71,100 @@ function makeSignedInIdentity(viewKey = 'identity-1'): NimiAppSessionSnapshot['i
 
 function makeDesktopConnectedSnapshot(scope: NimiAppScope): NimiAppSessionSnapshot {
   return {
+    webView: null,
+    pendingRevocation: false,
     identity: makeSignedInIdentity('identity-1'),
     runtime: { status: 'connected', scope },
     busy: 'none',
     issue: null,
-    pendingRevocation: false,
-    webView: null,
+    revoked: false,
+    view: { viewKey: scope.viewKey, scope },
   };
 }
 
-function lastState(states: readonly PassiveNimiLifecycleState[]): PassiveNimiLifecycleState | undefined {
-  return states.length > 0 ? states[states.length - 1] : undefined;
-}
-
-describe('Navidrome @nimiplatform/app-shell@0.27.0 passive runtime lifecycle', () => {
-  it('applies unified viewKey precedence without comparing scope.viewKey vs webView.viewKey or identity.viewKey', () => {
-    const scope = makeScope('connection-7');
-    const webSnapshot: NimiAppSessionSnapshot = {
-      identity: makeSignedInIdentity('identity-3'),
-      runtime: { status: 'connected', scope },
-      busy: 'none',
-      issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-3-7', scope },
+describe('Navidrome library access', () => {
+  function connected(connection: string, account = 'identity-1'): NimiAppSessionSnapshot {
+    const scope = { viewKey: connection, signal: new AbortController().signal } as NimiAppScope;
+    return {
+      identity: { status: 'signed-in', user: null, viewKey: account, signal: new AbortController().signal },
+      runtime: { status: 'connected', scope }, issue: null, busy: 'none', pendingRevocation: false,
+      revoked: false, view: { viewKey: connection, scope }, webView: null,
     };
+  }
 
-    expect(
-      resolveNimiViewKey({ eventViewKey: 'web-event-9', snapshot: webSnapshot, scope }),
-    ).toBe('web-event-9');
-    expect(
-      resolveNimiViewKey({ eventViewKey: null, snapshot: webSnapshot, scope }),
-    ).toBe('web-3-7');
-
-    const desktopSnapshot = makeDesktopConnectedSnapshot(scope);
-    expect(
-      resolveNimiViewKey({ eventViewKey: null, snapshot: desktopSnapshot, scope }),
-    ).toBe('connection-7');
-    expect(
-      resolveNimiViewKey({
-        eventViewKey: null,
-        snapshot: {
-          identity: makeSignedInIdentity('identity-3'),
-          runtime: { status: 'disconnected' },
-          busy: 'none',
-          issue: null,
-          pendingRevocation: false,
-          webView: null,
-        },
-        scope: null,
-      }),
-    ).toBeNull();
+  it('reads a Desktop snapshot at mount and stops an interrupted Navidrome library operation without replay', () => {
+    const initial = connected('connection-1');
+    const shell = Object.assign(new EventTarget(), { snapshot: initial });
+    const clear = vi.fn();
+    const interrupted = vi.fn();
+    const states: PassiveNimiLifecycleState[] = [];
+    const binding = attachPassiveNimiLifecycle({
+      shell: shell as unknown as NimiShellElement,
+      onAccountSessionCleared: clear,
+      onTransientDisconnect: interrupted,
+      onLifecycleStateChange: next => states.push(next),
+    });
+    expect(states[states.length - 1]?.viewKey).toBe('connection-1');
+    expect(clear).not.toHaveBeenCalled();
+    const cancel = vi.fn();
+    const unregister = registerActiveNimiOperation(cancel);
+    const publish = (snapshot: NimiAppSessionSnapshot) => {
+      shell.snapshot = snapshot;
+      shell.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot } }));
+    };
+    publish({ ...initial, runtime: { status: 'recovering' }, view: null });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    expect(clear).not.toHaveBeenCalled();
+    publish(connected('connection-2'));
+    expect(states[states.length - 1]?.viewKey).toBe('connection-2');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(clear).not.toHaveBeenCalled();
+    publish(connected('connection-3', 'other-account'));
+    expect(clear).toHaveBeenCalledTimes(1);
+    const revoked: NimiAppSessionSnapshot = {
+      ...initial, identity: { status: 'signed-out' }, runtime: { status: 'disconnected' },
+      view: null, revoked: true, issue: null,
+    };
+    publish(revoked);
+    publish({ ...revoked, runtime: { status: 'disconnected', reason: 'signed-out' }, pendingRevocation: true });
+    expect(states[states.length - 1]?.revocationLatched).toBe(true);
+    expect(clear).toHaveBeenCalledTimes(2);
+    publish({ ...revoked, revoked: false, runtime: { status: 'disconnected', reason: 'signed-out' } });
+    expect(states[states.length - 1]?.revocationLatched).toBe(false);
+    expect(clear).toHaveBeenCalledTimes(3);
+    unregister();
+    binding();
+    publish(revoked);
+    expect(clear).toHaveBeenCalledTimes(3);
   });
 
-  it('recognizes pendingRevocation and all 6 canonical @nimiplatform/app-shell@0.27.0 REVOCATION_REASON_CODES', () => {
-    expect(NIMI_REVOCATION_REASON_CODES.size).toBe(6);
-    const expectedCodes = [
-      'RUNTIME_CLIENT_SOURCE_PAUSED',
-      'RUNTIME_CLIENT_NOT_ADMITTED',
-      'SOURCE_NOT_ALLOWED',
-      'RUNTIME_CLIENT_CONTEXT_INVALID',
-      'PRIMARY_RUNTIME_BINDING_CHANGED',
-      'RUNTIME_CLIENT_SOURCE_CHANGED',
-    ];
-    for (const code of expectedCodes) {
-      expect(NIMI_REVOCATION_REASON_CODES.has(code)).toBe(true);
-      const snapshot: NimiAppSessionSnapshot = {
-        identity: { status: 'signed-out' },
-        runtime: { status: 'disconnected', reason: 'signed-out' },
-        busy: 'none',
-        issue: { area: 'runtime', message: 'Revoked', reasonCode: code },
-        pendingRevocation: false,
-        webView: null,
+  it('handles a revoked first mount and uses the admitted key across a retained connection change', () => {
+    const initial = connected('connection-a');
+    const shell = Object.assign(new EventTarget(), {
+      snapshot: { ...initial, revoked: true, view: null } as NimiAppSessionSnapshot,
+    });
+    const clear = vi.fn();
+    const states: PassiveNimiLifecycleState[] = [];
+    const binding = attachPassiveNimiLifecycle({
+      shell: shell as unknown as NimiShellElement,
+      onAccountSessionCleared: clear,
+      onLifecycleStateChange: next => states.push(next),
+    });
+    expect(states[states.length - 1]?.revocationLatched).toBe(true);
+    expect(clear).toHaveBeenCalledTimes(1);
+    for (const candidate of [initial, null, connected('connection-b')]) {
+      const view = { viewKey: 'workspace', scope: candidate?.view?.scope ?? null };
+      shell.snapshot = {
+        ...initial, runtime: candidate?.runtime ?? { status: 'recovering' }, view, webView: view,
       };
-      expect(isNimiSnapshotRevoked(snapshot)).toBe(true);
-      // Revocation-first: even with runtime.reason === 'signed-out', a revocation code blocks explicit signed-out.
-      expect(isExplicitSignedOutSnapshot(snapshot)).toBe(false);
+      shell.dispatchEvent(new Event('nimi:scope-change'));
+      shell.dispatchEvent(new Event('nimi:state-change'));
+      expect(states[states.length - 1]?.viewKey).toBe('workspace');
+      expect(states[states.length - 1]?.revocationLatched).toBe(false);
     }
-
-    const pendingRevocationSnap: NimiAppSessionSnapshot = {
-      identity: { status: 'signed-out' },
-      runtime: { status: 'disconnected', reason: 'signed-out' },
-      busy: 'none',
-      issue: null,
-      pendingRevocation: true,
-      webView: null,
-    };
-    expect(isNimiSnapshotRevoked(pendingRevocationSnap)).toBe(true);
-    expect(isExplicitSignedOutSnapshot(pendingRevocationSnap)).toBe(false);
-  });
-
-  it('preserves active revocationLatched on non-explicit same-tick identity signed-out and clears ONLY on explicit runtime.reason === signed-out', () => {
-    const scope = makeScope('connection-1');
-    const shell = new MockNimiShell(makeDesktopConnectedSnapshot(scope));
-    const states: PassiveNimiLifecycleState[] = [];
-    const onAccountSessionCleared = vi.fn();
-    const cancelActiveAi = vi.fn();
-    registerActiveNimiOperation(cancelActiveAi);
-
-    const detach = attachPassiveNimiLifecycle({
-      shell: shell as unknown as NimiShellElement,
-      onLifecycleStateChange: (next) => states.push(next),
-      onAccountSessionCleared,
-    });
-
-    try {
-      expect(lastState(states)).toEqual({
-        connected: true,
-        viewKey: 'connection-1',
-        revocationLatched: false,
-        status: 'connected',
-      });
-
-      // Same-tick unexpected sign-out: nimi:revoked -> nimi:scope-change(revoked) -> nimi:state-change(identity: signed-out, runtime.reason: undefined)
-      shell.emitSnapshot(
-        {
-          identity: { status: 'signed-out' },
-          runtime: { status: 'disconnected' },
-          busy: 'none',
-          issue: null,
-          pendingRevocation: false,
-          webView: null,
-        },
-        {
-          emitRevoked: { reasonCode: undefined },
-          emitScopeChange: {
-            scope: null,
-            viewKey: null,
-            retained: false,
-            reason: 'revoked',
-          },
-        },
-      );
-
-      // Revocation MUST stay latched across same-tick non-explicit signed-out!
-      expect(cancelActiveAi).toHaveBeenCalledTimes(1);
-      expect(lastState(states)).toEqual({
-        connected: false,
-        viewKey: null,
-        revocationLatched: true,
-        status: 'revoked',
-      });
-
-      // Even a subsequent non-explicit signed-out nimi:scope-change / nimi:state-change MUST keep revocationLatched!
-      shell.emitSnapshot(
-        {
-          identity: { status: 'signed-out' },
-          runtime: { status: 'disconnected' },
-          busy: 'none',
-          issue: null,
-          pendingRevocation: false,
-          webView: null,
-        },
-        {
-          emitScopeChange: {
-            scope: null,
-            viewKey: null,
-            retained: false,
-            reason: 'signed-out',
-          },
-        },
-      );
-      expect(lastState(states)).toEqual({
-        connected: false,
-        viewKey: null,
-        revocationLatched: true,
-        status: 'revoked',
-      });
-
-      // Explicit runtime.reason === 'signed-out' with pendingRevocation: true STILL preserves revocationLatched!
-      shell.emitSnapshot({
-        identity: { status: 'signed-out' },
-        runtime: { status: 'disconnected', reason: 'signed-out' },
-        busy: 'none',
-        issue: null,
-        pendingRevocation: true,
-        webView: null,
-      });
-      expect(lastState(states)).toEqual({
-        connected: false,
-        viewKey: null,
-        revocationLatched: true,
-        status: 'revoked',
-      });
-
-      // Explicit runtime.reason === 'signed-out' with a revocation issue.reasonCode STILL preserves revocationLatched!
-      shell.emitSnapshot({
-        identity: { status: 'signed-out' },
-        runtime: { status: 'disconnected', reason: 'signed-out' },
-        busy: 'none',
-        issue: {
-          area: 'runtime',
-          message: 'Paused',
-          reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED',
-        },
-        pendingRevocation: false,
-        webView: null,
-      });
-      expect(lastState(states)).toEqual({
-        connected: false,
-        viewKey: null,
-        revocationLatched: true,
-        status: 'revoked',
-      });
-
-      // ONLY explicit runtime.reason === 'signed-out' with pendingRevocation === false and no revocation code clears revocationLatched!
-      shell.emitSnapshot({
-        identity: { status: 'signed-out' },
-        runtime: { status: 'disconnected', reason: 'signed-out' },
-        busy: 'none',
-        issue: null,
-        pendingRevocation: false,
-        webView: null,
-      });
-      expect(lastState(states)).toEqual({
-        connected: false,
-        viewKey: null,
-        revocationLatched: false,
-        status: 'signed-out',
-      });
-      expect(onAccountSessionCleared).toHaveBeenCalledTimes(2);
-    } finally {
-      detach();
-    }
-  });
-
-  it('keeps Desktop webView === null consistent across nimi:scope-change and same-tick nimi:state-change without spurious clears', () => {
-    const scope1 = makeScope('connection-1');
-    const shell = new MockNimiShell(makeDesktopConnectedSnapshot(scope1));
-    const states: PassiveNimiLifecycleState[] = [];
-    const onTransientDisconnect = vi.fn();
-    const onAccountSessionCleared = vi.fn();
-
-    const detach = attachPassiveNimiLifecycle({
-      shell: shell as unknown as NimiShellElement,
-      onLifecycleStateChange: (next) => states.push(next),
-      onTransientDisconnect,
-      onAccountSessionCleared,
-    });
-
-    try {
-      expect(lastState(states)).toEqual({
-        connected: true,
-        viewKey: 'connection-1',
-        revocationLatched: false,
-        status: 'connected',
-      });
-
-      // Desktop transient disconnect: webView === null, runtime recovering, scope-change + same-tick state-change.
-      shell.emitSnapshot(
-        {
-          identity: makeSignedInIdentity('identity-1'),
-          runtime: { status: 'recovering' },
-          busy: 'none',
-          issue: null,
-          pendingRevocation: false,
-          webView: null,
-        },
-        {
-          emitDisconnected: { manual: false, retained: false },
-          emitScopeChange: {
-            scope: null,
-            viewKey: null,
-            retained: false,
-            reason: 'session-changed',
-          },
-        },
-      );
-
-      // Both nimi:scope-change and same-tick nimi:state-change agree on transient-disconnect & viewKey === null
-      // with ZERO spurious account-session clear!
-      expect(lastState(states)).toEqual({
-        connected: false,
-        viewKey: null,
-        revocationLatched: false,
-        status: 'transient-disconnect',
-      });
-      expect(onAccountSessionCleared).not.toHaveBeenCalled();
-      expect(onTransientDisconnect).toHaveBeenCalledTimes(1);
-
-      // Reconnecting on Desktop with new connection-2 produces a single clean connected transition without clearing drafts.
-      const scope2 = makeScope('connection-2');
-      shell.emitSnapshot(makeDesktopConnectedSnapshot(scope2), {
-        emitScopeChange: {
-          scope: scope2,
-          viewKey: 'connection-2',
-          retained: false,
-          reason: 'connected',
-        },
-      });
-      expect(lastState(states)).toEqual({
-        connected: true,
-        viewKey: 'connection-2',
-        revocationLatched: false,
-        status: 'connected',
-      });
-      expect(onAccountSessionCleared).not.toHaveBeenCalled();
-
-      // Explicit manual disconnect on Desktop clears cleanly and stays consistent across scope-change + state-change.
-      shell.emitSnapshot(
-        {
-          identity: makeSignedInIdentity('identity-1'),
-          runtime: { status: 'disconnected', reason: 'manual-disconnect' },
-          busy: 'none',
-          issue: null,
-          pendingRevocation: false,
-          webView: null,
-        },
-        {
-          emitScopeChange: {
-            scope: null,
-            viewKey: null,
-            retained: false,
-            reason: 'manual-disconnect',
-          },
-          emitDisconnected: { manual: true, retained: false },
-        },
-      );
-      expect(lastState(states)).toEqual({
-        connected: false,
-        viewKey: null,
-        revocationLatched: false,
-        status: 'disconnected',
-      });
-      expect(onAccountSessionCleared).toHaveBeenCalledTimes(1);
-    } finally {
-      detach();
-    }
+    expect(clear).toHaveBeenCalledTimes(1);
+    binding();
   });
 
   it('stops and unregisters library.v1 provider on revocation and refuses registration while revoked', async () => {
@@ -430,16 +190,14 @@ describe('Navidrome @nimiplatform/app-shell@0.27.0 passive runtime lifecycle', (
 
     const revokedScope = makeScope('connection-rev-0', fakeLocalProviderClient);
     const shell = new MockNimiShell({
+      webView: null,
+      pendingRevocation: false,
       identity: makeSignedInIdentity('identity-1'),
       runtime: { status: 'connected', scope: revokedScope },
       busy: 'none',
-      issue: {
-        area: 'runtime',
-        message: 'Source not allowed',
-        reasonCode: 'SOURCE_NOT_ALLOWED',
-      },
-      pendingRevocation: false,
-      webView: null,
+      issue: null,
+      revoked: true,
+      view: null,
     });
 
     const detach = attachNavidromeIntegrationProvider({
@@ -450,7 +208,7 @@ describe('Navidrome @nimiplatform/app-shell@0.27.0 passive runtime lifecycle', (
 
     try {
       await Promise.resolve();
-      // Must NOT register while snapshot carries a revocation reason code.
+      // Must NOT register while the Shell reports revoked access.
       expect(registerProvider).not.toHaveBeenCalled();
 
       // Fresh non-revoked connection registers cleanly.
@@ -469,19 +227,16 @@ describe('Navidrome @nimiplatform/app-shell@0.27.0 passive runtime lifecycle', (
       // Revocation aborts the active provider loop and unregisters the target.
       shell.emitSnapshot(
         {
+          webView: null,
+          pendingRevocation: false,
           identity: { status: 'signed-out' },
           runtime: { status: 'disconnected' },
           busy: 'none',
-          issue: {
-            area: 'runtime',
-            message: 'Primary runtime binding changed',
-            reasonCode: 'PRIMARY_RUNTIME_BINDING_CHANGED',
-          },
-          pendingRevocation: false,
-          webView: null,
+          issue: null,
+          revoked: true,
+          view: null,
         },
         {
-          emitRevoked: { reasonCode: 'PRIMARY_RUNTIME_BINDING_CHANGED' },
           emitScopeChange: {
             scope: null,
             viewKey: null,
