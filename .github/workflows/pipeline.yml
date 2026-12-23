@@ -390,6 +390,7 @@ jobs:
 
   build:
     name: Build
+    if: github.repository != 'nimiplatform/navidrome' || github.ref_type != 'tag'
     needs: [js, go, go-plugins, go-windows, go-lint, i18n-lint, git-version, check-push-enabled, validate-migrations]
     strategy:
       matrix:
