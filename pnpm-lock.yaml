@@ -23,7 +23,7 @@ importers:
         version: 20.3.1
       '@nimiplatform/app-tools':
         specifier: ^0.18.1
-        version: 0.18.1(vite@7.3.8(@types/node@24.19.5)(terser@5.51.4)(yaml@2.9.1))
+        version: 0.18.3(vite@7.3.8(@types/node@24.19.5)(terser@5.51.4)(yaml@2.9.1))
       '@nimiplatform/nimi-coding':
         specifier: ^0.7.1
         version: 0.7.1
@@ -171,7 +171,7 @@ importers:
     devDependencies:
       '@nimiplatform/app-tools':
         specifier: ^0.18.1
-        version: 0.18.1(vite@7.3.8(@types/node@24.19.5)(terser@5.51.4)(yaml@2.9.1))
+        version: 0.18.3(vite@7.3.8(@types/node@24.19.5)(terser@5.51.4)(yaml@2.9.1))
       '@testing-library/jest-dom':
         specifier: ^6.6.3
         version: 6.10.0(@testing-library/dom@8.20.1)
@@ -1326,8 +1326,8 @@ packages:
       '@capacitor/core':
         optional: true
 
-  '@nimiplatform/app-tools@0.18.1':
-    resolution: {integrity: sha512-ctdrXAwywxnd8D0UO/Qc0XTEASCptx1egWXpUyYf3VH1KV1j/jN4KE/Y1JPZ9yrlfy8InGFfA4TTpKkr0KlW1w==}
+  '@nimiplatform/app-tools@0.18.3':
+    resolution: {integrity: sha512-uo+7SOsk202PUNh3dWjSyhhhDNpl3hTyC6OYE6m3oRnZtjF2rTIKfmcu5tf+ZFEBctb4sAjkF2//84azQ807zA==}
     engines: {node: '>=24.24.0 <25.0.0'}
     hasBin: true
     peerDependencies:
@@ -6790,7 +6790,7 @@ snapshots:
     transitivePeerDependencies:
       - '@grpc/grpc-js'
 
-  '@nimiplatform/app-tools@0.18.1(vite@7.3.8(@types/node@24.19.5)(terser@5.51.4)(yaml@2.9.1))':
+  '@nimiplatform/app-tools@0.18.3(vite@7.3.8(@types/node@24.19.5)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@napi-rs/image': 1.16.1
       pngjs: 7.0.0
