@@ -37,4 +37,4 @@ Navidrome supports two distinct collaboration paths with clear authentication an
 
 - The embedded Navidrome server binds to loopback (`127.0.0.1`) for local desktop use and loopback OpenSubsonic clients such as Feishin; public internet hosting, reverse-proxy SSO, and remote external metadata agents are disabled in this local-first desktop package.
 - AI-curated playlists and liner notes are generated on demand from your scanned catalog metadata; review proposed tracks before saving a playlist to Navidrome.
-- Adapted from the GPL-3.0-licensed [Navidrome](https://github.com/navidrome/navidrome) project by Deluan Quintão and contributors. Report Nimi adaptation issues at [nimiplatform/navidrome](https://github.com/nimiplatform/navidrome/issues).
+- Adapted from the GPL-3.0-licensed [Navidrome](https://github.com/navidrome/navidrome) project by Deluan Quintão and contributors. Report Nimi adaptation issues on the [Nimi issue tracker](https://github.com/nimiplatform/nimi/issues).

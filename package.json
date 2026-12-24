@@ -11,7 +11,7 @@
   "author": "Deluan Quintão and Navidrome contributors; Nimi adaptation contributors",
   "license": "GPL-3.0",
   "bugs": {
-    "url": "https://github.com/nimiplatform/navidrome/issues"
+    "url": "https://github.com/nimiplatform/nimi/issues"
   },
   "packageManager": "pnpm@10.34.9",
   "engines": {
