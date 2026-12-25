@@ -1,6 +1,6 @@
 {
   "name": "navidrome",
-  "version": "0.60.2",
+  "version": "0.60.4",
   "private": true,
   "type": "module",
   "description": "Local-first music server and OpenSubsonic streamer with embedded Go + SQLite + TagLib Navidrome backend, upstream React Web UI, Feishin/OpenSubsonic compatibility, and on-demand Nimi AI Music Curator",
