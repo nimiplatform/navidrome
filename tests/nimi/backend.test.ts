@@ -1,5 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -7,7 +6,6 @@ import {
   NavidromeBackend,
   buildNavidromeBackendEnv,
   extractLiveAppConfigFromGoHtml,
-  findFfmpegPath,
   hydrateNavidromeIndexHtml,
   isSandboxProtectedBackendPath,
   loadNavidromeHostSettings,
@@ -20,10 +18,27 @@ import {
   type SubsonicAuthCredentials,
 } from '../../src-electron/library-companion.js';
 
+function encodeSynchsafe32(value: number): Buffer {
+  return Buffer.from([
+    (value >> 21) & 0x7f,
+    (value >> 14) & 0x7f,
+    (value >> 7) & 0x7f,
+    value & 0x7f,
+  ]);
+}
+
+function createId3v23TextFrame(frameId: string, value: string): Buffer {
+  const textBytes = Buffer.from(value, 'latin1');
+  const payload = Buffer.concat([Buffer.from([0x00]), textBytes]);
+  const header = Buffer.alloc(10);
+  header.write(frameId, 0, 4, 'ascii');
+  header.writeUInt32BE(payload.length, 4);
+  header.writeUInt16BE(0, 8);
+  return Buffer.concat([header, payload]);
+}
+
 function generateTaggedMp3(
-  ffmpegPath: string,
   outputPath: string,
-  frequencyHz: number,
   tags: {
     readonly title: string;
     readonly artist: string;
@@ -33,28 +48,32 @@ function generateTaggedMp3(
     readonly date: string;
   },
 ): void {
-  const result = spawnSync(
-    ffmpegPath,
-    [
-      '-y',
-      '-f', 'lavfi',
-      '-i', `sine=frequency=${frequencyHz}:duration=1.5`,
-      '-c:a', 'libmp3lame',
-      '-b:a', '128k',
-      '-metadata', `title=${tags.title}`,
-      '-metadata', `artist=${tags.artist}`,
-      '-metadata', `album_artist=${tags.artist}`,
-      '-metadata', `album=${tags.album}`,
-      '-metadata', `genre=${tags.genre}`,
-      '-metadata', `track=${tags.track}`,
-      '-metadata', `date=${tags.date}`,
-      outputPath,
-    ],
-    { encoding: 'utf8', windowsHide: true },
-  );
-  if (result.status !== 0) {
-    throw new Error(`ffmpeg failed to create ${outputPath}: ${result.stderr}`);
-  }
+  const frames = Buffer.concat([
+    createId3v23TextFrame('TIT2', tags.title),
+    createId3v23TextFrame('TPE1', tags.artist),
+    createId3v23TextFrame('TPE2', tags.artist),
+    createId3v23TextFrame('TALB', tags.album),
+    createId3v23TextFrame('TCON', tags.genre),
+    createId3v23TextFrame('TRCK', tags.track),
+    createId3v23TextFrame('TYER', tags.date),
+  ]);
+  const id3Header = Buffer.concat([
+    Buffer.from('ID3', 'ascii'),
+    Buffer.from([0x03, 0x00, 0x00]),
+    encodeSynchsafe32(frames.length),
+  ]);
+
+  // 60 valid MPEG-1 Layer III frames (128 kbps, 44.1 kHz, stereo, 417 bytes/frame => ~1.57s)
+  const frameSize = 417;
+  const frameCount = 60;
+  const mpegFrame = Buffer.alloc(frameSize);
+  mpegFrame[0] = 0xff;
+  mpegFrame[1] = 0xfb;
+  mpegFrame[2] = 0x90;
+  mpegFrame[3] = 0x04;
+  const audioChunks = Array.from({ length: frameCount }, () => mpegFrame);
+
+  writeFileSync(outputPath, Buffer.concat([id3Header, frames, ...audioChunks]));
 }
 
 describe('Navidrome Electron companion backend helpers', () => {
@@ -140,7 +159,7 @@ describe('Navidrome Electron companion backend helpers', () => {
     }
   });
 
-  it('boots real navidrome.exe, scans ffmpeg-generated MP3s via TagLib, serves OpenSubsonic + CORS, and persists/reopens playlists across restart', async () => {
+  it('boots real navidrome.exe, scans tagged MP3 fixtures via TagLib, serves OpenSubsonic + CORS, and persists/reopens playlists across restart', async () => {
     const repoRoot = process.cwd();
     const exeName = process.platform === 'win32' ? 'navidrome.exe' : 'navidrome';
     const binaryPath = path.join(repoRoot, 'dist-electron', 'bin', exeName);
@@ -148,17 +167,12 @@ describe('Navidrome Electron companion backend helpers', () => {
       throw new Error(`Expected compiled Navidrome Go binary at ${binaryPath}`);
     }
 
-    const ffmpegPath = findFfmpegPath();
-    if (!ffmpegPath) {
-      throw new Error('Expected ffmpeg executable on host to generate tagged MP3 test fixtures.');
-    }
-
     const tempProfile = mkdtempSync(path.join(os.tmpdir(), 'navidrome-vitest-'));
     const tempMusic = path.join(tempProfile, 'music-fixture');
     const albumFolder = path.join(tempMusic, 'Nimi Quartet', 'Loopback Sessions');
     mkdirSync(albumFolder, { recursive: true });
 
-    generateTaggedMp3(ffmpegPath, path.join(albumFolder, '01-midnight-echo.mp3'), 440, {
+    generateTaggedMp3(path.join(albumFolder, '01-midnight-echo.mp3'), {
       title: 'Midnight Echo',
       artist: 'Nimi Quartet',
       album: 'Loopback Sessions',
@@ -166,7 +180,7 @@ describe('Navidrome Electron companion backend helpers', () => {
       track: '1',
       date: '2026',
     });
-    generateTaggedMp3(ffmpegPath, path.join(albumFolder, '02-solar-drift.mp3'), 528, {
+    generateTaggedMp3(path.join(albumFolder, '02-solar-drift.mp3'), {
       title: 'Solar Drift',
       artist: 'Nimi Quartet',
       album: 'Loopback Sessions',
